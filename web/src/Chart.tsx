@@ -1,7 +1,10 @@
-import { BaselineSeries, CandlestickSeries, LineSeries, createChart, LineStyle, TickMarkType, type AutoscaleInfo, type IChartApi, type ISeriesApi, type LogicalRange, type Time, type UTCTimestamp } from "lightweight-charts";
+import { BaselineSeries, CandlestickSeries, HistogramSeries, LineSeries, createChart, LineStyle, TickMarkType, type AutoscaleInfo, type IChartApi, type ISeriesApi, type LogicalRange, type Time, type UTCTimestamp } from "lightweight-charts";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { useI18n, type Lang } from "./i18n";
+import { cssVar, sideColor, useTheme } from "./theme";
+import { grp, useI18n, type Lang } from "./i18n";
+import { StudiesMenu, useStudies, useStudyItems, type StudyItem, type StudyQuery } from "./Studies";
+import { STUDIES0 } from "./Layouts";
 
 function histMark(time: Time, lang: Lang) {
   if (typeof time !== "number") return "";
@@ -30,6 +33,7 @@ export function SpreadChart({
   const ask = useRef(onOlder);
   ask.current = onOlder;
   const [range, setRange] = useState("");
+  const theme = useTheme();
 
   useEffect(() => {
     if (!ref.current) return;
@@ -65,6 +69,16 @@ export function SpreadChart({
       seen.current = 0;
     };
   }, [lang]);
+
+  useEffect(() => {
+    chart.current?.applyOptions({
+      layout: { background: { color: cssVar("--bg") }, textColor: cssVar("--muted") },
+      grid: { vertLines: { color: cssVar("--row-line") }, horzLines: { color: cssVar("--row-line") } },
+      rightPriceScale: { borderColor: cssVar("--line") },
+      timeScale: { borderColor: cssVar("--line") },
+    });
+    series.current?.applyOptions({ color: cssVar("--accent") });
+  }, [lang, theme]);
 
   useEffect(() => {
     const c = chart.current;
@@ -111,9 +125,9 @@ export function SpreadChart({
   );
 }
 
-type Bar = { t: number; o: number; h: number; l: number; c: number };
+type Bar = { t: number; o: number; h: number; l: number; c: number; v?: number };
 type LinePoint = { time: UTCTimestamp; value: number };
-type Candle = { time: UTCTimestamp; open: number; high: number; low: number; close: number };
+type Candle = { time: UTCTimestamp; open: number; high: number; low: number; close: number; v: number };
 
 const PAGE = 200;
 const FIRST = 500;
@@ -168,34 +182,60 @@ function tickMark(time: Time, type: TickMarkType, lang: Lang) {
   return d.toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit" });
 }
 
-export function chartText(lang: Lang) {
+/** Подпись оси времени свечного графика — как time_marks окна: даты «дд.мм», время «чч:мм»;
+ *  у левого края подписи нет (её обрезало бы, как «)8:30»), LP-3. */
+export function candleMark(time: Time, type: TickMarkType, x: number | null) {
+  if (typeof time !== "number" || (x != null && x < 20)) return "";
+  const d = new Date(time * 1000);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return type < TickMarkType.Time ? `${p(d.getDate())}.${p(d.getMonth() + 1)}` : `${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+export function chartText(lang: Lang, own?: { chart: IChartApi | null }) {
   return {
     localization: {
       locale: lang === "ru" ? "ru-RU" : "en-GB",
       timeFormatter: (time: Time) => histMark(time, lang),
+      priceFormatter: axisPrice, // V-16: 58 800 с разделителем тысяч, без лишних «.00» (решение 5)
     },
     timeScale: {
       ...look.timeScale,
-      tickMarkFormatter: (time: Time, type: TickMarkType) => tickMark(time, type, lang),
+      tickMarkFormatter: (time: Time, type: TickMarkType) =>
+        own ? candleMark(time, type, own.chart?.timeScale().timeToCoordinate(time) ?? null) : tickMark(time, type, lang),
     },
+  };
+}
+
+/** Цвета графика из темы (styles.css); при смене темы — applyOptions без пересоздания. */
+export function lookColors() {
+  const cross = { color: cssVar("--line-hover"), labelBackgroundColor: cssVar("--panel-2") };
+  return {
+    layout: { background: { color: cssVar("--surface") }, textColor: cssVar("--text-3") },
+    grid: { horzLines: { color: cssVar("--chart-grid") } },
+    crosshair: { vertLine: cross, horzLine: cross },
   };
 }
 
 export const look = {
   layout: {
-    background: { color: "#111113" },
-    textColor: "#c5ced6",
     fontSize: 11,
     fontFamily: "IBM Plex Mono, ui-monospace, monospace",
   },
-  grid: { vertLines: { visible: false }, horzLines: { color: "#1c232b" } },
+  grid: { vertLines: { visible: false } },
   rightPriceScale: { borderVisible: false, minimumWidth: 84, scaleMargins: { top: 0.14, bottom: 0.14 } },
-  timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false },
+  // LP-3: масштаб по умолчанию как у окна (CandleChart: 8 px на свечу, 3 пустые справа)
+  timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, barSpacing: 8, rightOffset: 3 },
   crosshair: {
-    vertLine: { color: "#3a4654", labelVisible: true, labelBackgroundColor: "#161c24" },
-    horzLine: { color: "#3a4654", labelVisible: true, labelBackgroundColor: "#161c24" },
+    vertLine: { labelVisible: true },
+    horzLine: { labelVisible: true },
   },
   autoSize: true,
+};
+
+/** Цена на шкале: разделитель тысяч по языку, дробная часть — только значащая (точность как у tickFormat). */
+export const axisPrice = (v: number) => {
+  const abs = Math.abs(v);
+  return grp(v.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: abs >= 100 ? 2 : abs >= 1 ? 4 : abs >= 0.01 ? 6 : 8 }));
 };
 
 export function tickFormat(sample: number) {
@@ -220,6 +260,10 @@ function useChart(ref: RefObject<HTMLDivElement | null>, lang: Lang) {
   useEffect(() => {
     chart.current?.applyOptions(chartText(lang));
   }, [lang]);
+  const theme = useTheme();
+  useEffect(() => {
+    chart.current?.applyOptions(lookColors());
+  }, [theme]);
   return chart;
 }
 
@@ -297,7 +341,7 @@ function candlesOf(rows: Bar[]) {
       const time = Math.floor(b.t / 1000) as UTCTimestamp;
       if (seen.has(time)) return [];
       seen.add(time);
-      return [{ time, open: b.o, high: b.h, low: b.l, close: b.c }];
+      return [{ time, open: b.o, high: b.h, low: b.l, close: b.c, v: b.v || 0 }];
     });
 }
 
@@ -335,6 +379,22 @@ export function MiniCharts({
   const { t, lang } = useI18n();
   const [tf, setTf] = useState<Tf>(initialTf);
   const [emaOn, setEmaOn] = useState(true);
+  const [studies, setStudies] = useStudyItems("arb.studies.mini");
+  const [vol, setVolOn] = useState(() => {
+    try {
+      return localStorage.getItem("arb.studies.mini.vol") === "1";
+    } catch {
+      return false;
+    }
+  }); // по умолчанию без объёма, как LegChart окна
+  const setVol = (on: boolean) => {
+    setVolOn(on);
+    try {
+      localStorage.setItem("arb.studies.mini.vol", on ? "1" : "0");
+    } catch {
+      /* приватное окно — на сеанс */
+    }
+  };
   const [buy, setBuy] = useState<Bar[]>([]);
   const [sell, setSell] = useState<Bar[]>([]);
   const [open, setOpen] = useState<"spread" | "buy" | "sell" | null>(null);
@@ -423,6 +483,8 @@ export function MiniCharts({
   const spreadName = `${spreadTitle} ${TF_NAME[lang][tf]}`;
   const titles = { spread: spreadName, buy: buyTitle, sell: sellTitle };
   const key = `${id}:${tf}`;
+  const buyQ = { venue: buyVenue, symbol: buySymbol, kind, tf };
+  const sellQ = { venue: sellVenue, symbol: sellSymbol, kind, tf };
 
   return (
     <div className="minis-stack">
@@ -435,23 +497,25 @@ export function MiniCharts({
         <button type="button" className={`ema${emaOn ? " on" : ""}`} aria-pressed={emaOn} onClick={() => setEmaOn((v) => !v)}>
           EMA {EMA}
         </button>
+        <StudiesMenu items={studies} onChange={setStudies} vol={vol} onVol={setVol}
+          onReset={() => { setStudies(STUDIES0); setVol(true); }} />
       </div>
       <div className="minis">
         <Pane title={spreadName} expandLabel={t("expandChart")} onExpand={() => setOpen("spread")}>
           <LinePane points={spread} resetKey={key} tf={tf} ema={emaOn} onOlder={askOlder} />
         </Pane>
         <Pane title={buyTitle} expandLabel={t("expandChart")} onExpand={() => setOpen("buy")}>
-          <CandlePane bars={buyBars} resetKey={key} tf={tf} onOlder={askOlder} />
+          <CandlePane bars={buyBars} resetKey={key} tf={tf} onOlder={askOlder} q={buyQ} studies={studies} vol={vol} />
         </Pane>
         <Pane title={sellTitle} expandLabel={t("expandChart")} onExpand={() => setOpen("sell")}>
-          <CandlePane bars={sellBars} resetKey={key} tf={tf} onOlder={askOlder} />
+          <CandlePane bars={sellBars} resetKey={key} tf={tf} onOlder={askOlder} q={sellQ} studies={studies} vol={vol} />
         </Pane>
       </div>
       {open && createPortal(
         <ChartModal title={titles[open]} closeLabel={t("closeChart")} onClose={() => setOpen(null)}>
           {open === "spread" && <LinePane points={spread} resetKey={key} tf={tf} ema={emaOn} onOlder={askOlder} />}
-          {open === "buy" && <CandlePane bars={buyBars} resetKey={key} tf={tf} onOlder={askOlder} />}
-          {open === "sell" && <CandlePane bars={sellBars} resetKey={key} tf={tf} onOlder={askOlder} />}
+          {open === "buy" && <CandlePane bars={buyBars} resetKey={key} tf={tf} onOlder={askOlder} q={buyQ} studies={studies} vol={vol} />}
+          {open === "sell" && <CandlePane bars={sellBars} resetKey={key} tf={tf} onOlder={askOlder} q={sellQ} studies={studies} vol={vol} />}
         </ChartModal>,
         document.body,
       )}
@@ -474,7 +538,7 @@ function Pane({
     <div className="mini-chart">
       <div className="mini-head">
         <b>{title}</b>
-        <button type="button" title={expandLabel} aria-label={expandLabel} onClick={onExpand}>
+        <button type="button" data-tip={expandLabel} aria-label={expandLabel} onClick={onExpand}>
           <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden>
             <path d="M6 2H2v4M10 2h4v4M6 14H2v-4M10 14h4v-4" fill="none" stroke="currentColor" strokeWidth="1.4" />
           </svg>
@@ -624,26 +688,36 @@ function LinePane({ points, resetKey, tf, ema, onOlder }: { points: LinePoint[];
   );
 }
 
-function CandlePane({ bars, resetKey, tf, onOlder }: { bars: Candle[]; resetKey: string; tf: Tf; onOlder: () => void }) {
+function CandlePane({ bars, resetKey, tf, onOlder, q, studies, vol }: {
+  bars: Candle[]; resetKey: string; tf: Tf; onOlder: () => void; q: StudyQuery; studies: StudyItem[]; vol: boolean;
+}) {
   const { lang } = useI18n();
   const ref = useRef<HTMLDivElement>(null);
   const chart = useChart(ref, lang);
   const when = useSpan(chart, tf, lang);
+  const times = useMemo(() => bars.map((b) => b.time as number), [bars]);
+  const ind = useStudies(chart, q, studies, times);
+  const err = ind.error || ind.rows.find((r) => r.err)?.err;
   const series = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const volS = useRef<ISeriesApi<"Histogram"> | null>(null);
   const seen = useRef({ key: "", n: 0 });
   useOlder(chart, onOlder);
 
   useEffect(() => {
     if (!chart.current || series.current) return;
-    series.current = chart.current.addSeries(CandlestickSeries, {
-      upColor: "#17c964",
-      downColor: "#f31260",
-      borderVisible: false,
-      wickUpColor: "#17c964",
-      wickDownColor: "#f31260",
-      priceLineVisible: false,
-    });
+    series.current = chart.current.addSeries(CandlestickSeries, { borderVisible: false, priceLineVisible: false });
+    // объём — как у графика раскладки (useCandleChart): своя шкала внизу 16%
+    volS.current = chart.current.addSeries(HistogramSeries, { priceScaleId: "vol", priceFormat: { type: "volume" }, lastValueVisible: false, priceLineVisible: false });
+    chart.current.priceScale("vol").applyOptions({ scaleMargins: { top: 0.84, bottom: 0 } });
   }, [chart]);
+  const theme = useTheme();
+  useEffect(() => {
+    volS.current?.setData(vol ? bars.map((b) => ({ time: b.time, value: b.v, color: sideColor(b.close >= b.open, 0.35) })) : []);
+  }, [chart, bars, vol, theme]);
+  useEffect(() => {
+    const up = sideColor(true), down = sideColor(false);
+    series.current?.applyOptions({ upColor: up, downColor: down, wickUpColor: up, wickDownColor: down });
+  }, [chart, theme]);
 
   useEffect(() => {
     if (!series.current || !chart.current) return;
@@ -663,6 +737,7 @@ function CandlePane({ bars, resetKey, tf, onOlder }: { bars: Candle[]; resetKey:
     <div className="cv-wrap">
       <div className="cv" ref={ref} />
       {when && <i className="cv-range">{when}</i>}
+      {err && <i className="st-err cv-err" data-tip={err}>ƒ {err}</i>}
     </div>
   );
 }

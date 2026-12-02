@@ -105,6 +105,7 @@ export type OrderBook = {
   asks: BookLevel[];
   ts: number;
   tick?: number | null; // шаг цены рынка с сервера
+  demo?: boolean; // стакан demo-биржи (поток demo-ключа)
 };
 
 export type TapeTrade = {
@@ -134,6 +135,12 @@ export type Settings = {
   maxQuoteAgeSec: number;
   watch: string[];
   watchNetPct: number;
+  liqAlertPct: number;
+  botMinVolumeUsd: number;
+  botPriceBandPct: number;
+  botLimits?: Record<string, [number, number]>;
+  autoUpdate?: "on" | "notify" | "off";
+  robotsDev?: boolean;
 };
 
 export type AlertEvent = {
@@ -142,6 +149,12 @@ export type AlertEvent = {
   title: string;
   text: string;
   ts: number;
+  base?: string;
+  market?: string;
+  net?: number; // нетто % у спред-алерта: < 0 — строка приглушена (UX-27)
+  spread?: string; // id связки на «Спредах» — клик открывает её (как openAlert окна)
+  venue?: string;
+  symbol?: string;
 };
 
 export const VENUE_LABEL: Record<VenueId, string> = {
@@ -182,6 +195,9 @@ export type LivePos = {
   pnl: number | null;
   liq?: number | null;
   leverage?: number | null;
+  marginMode?: string | null;
+  margin?: number | null;
+  roe?: number | null; // PnL к марже, %
   mark?: number | null;
   taker?: number | null; // доля, 0.0006 = 0.06%
   tp?: number | null;

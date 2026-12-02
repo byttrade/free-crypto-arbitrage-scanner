@@ -1,0 +1,8 @@
+{
+  "_": "Ставки кэшбэка: rate — доля комиссии (0.2 = 20%), link — https-ссылка регистрации, confirmed — договор подписан, agreed — дата. Значения даёт владелец; без confirmed:true окно пишет «нет данных».",
+  "binance": {"rate": null, "link": "", "confirmed": false, "agreed": ""},
+  "bybit": {"rate": null, "link": "", "confirmed": false, "agreed": ""},
+  "okx": {"rate": null, "link": "", "confirmed": false, "agreed": ""},
+  "kucoin": {"rate": null, "link": "", "confirmed": false, "agreed": ""},
+  "bitget": {"rate": null, "link": "", "confirmed": false, "agreed": ""}
+}

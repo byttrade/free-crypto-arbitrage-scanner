@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 
-from .market import all_quotes, funding_map, taker
+from .market import all_quotes, funding_map, maker, post_only_mode, taker
 from . import settings
 
 
@@ -158,7 +158,8 @@ def coin_venues(base: str, quote: str, kind: str) -> list[dict]:
         rows.append({
             "venue": q["venue"], "symbol": q["symbol"], "bid": q["bid"], "ask": q["ask"],
             "volumeUsd": q["volumeUsd"], "ageSec": round(now - q.get("seen", 0), 1), "ws": bool(q.get("ws")),
-            "taker": taker(q["venue"], q["kind"], q["symbol"]),
+            "taker": taker(q["venue"], q["kind"], q["symbol"]), "maker": maker(q["venue"], q["kind"], q["symbol"]),
+            "postOnly": post_only_mode(q["venue"], q["kind"]),  # стаканы ног: что биржа сделает с post-only на пересечении
         })
     rows.sort(key=lambda r: r["ask"])
     # Тот же тикер, но цена далеко от медианы — скорее другая монета или иной размер контракта (как в build_cross).

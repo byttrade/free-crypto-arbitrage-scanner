@@ -6,6 +6,7 @@ type St = {
   version: string; mode: "on" | "notify" | "off"; canRestart: boolean; updating: boolean; checkedAt: number;
   packages: Pkg[]; last: { event: string; package?: string; version?: string; error?: string; reason?: string } | null;
   blocked: Record<string, string>; wait: string | null;
+  libs?: { builtin: Record<string, string>; layer: { libs: Record<string, string>; trial: boolean } | null };
 };
 
 const TXT = {
@@ -96,5 +97,52 @@ export function Updates() {
         </div>
       )}
     </span>
+  );
+}
+
+// V-19: обновления в меню «☰», как в окне — «Проверить обновления», версия, библиотеки и режим «авто / спрашивать / выкл.»
+// (у веба режим — автообновление ядра /api/update: on / notify / off).
+export function UpdatesMenu() {
+  const { t, lang } = useI18n();
+  const [st, setSt] = useState<St | null>(null);
+  const [busy, setBusy] = useState(false);
+  // «Проверить» — как в окне: только узнать и показать итог; обновление — отдельной кнопкой «Применить»
+  const check = () => {
+    setBusy(true);
+    void fetch("/api/update").then((r) => r.json()).then(setSt).catch(() => undefined).finally(() => setBusy(false));
+  };
+  useEffect(check, []);
+  if (!st) return null;
+  const post = (body: object) =>
+    fetch("/api/update", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+      .then((r) => r.json()).then(setSt).catch(() => undefined);
+  const app = st.packages.find((p) => p.name !== "bytx");
+  const libs = st.packages.filter((p) => p.name === "bytx");
+  const ready = st.packages.filter((p) => p.available).map((p) => `${p.name === "bytx" ? "bytx" : "ArbDesk"} ${p.available}`).join(" · ");
+  return (
+    <>
+      <button type="button" className="ghost" disabled={busy} onClick={check}>↻ {t("updCheck")}</button>
+      <span className="muted help-note">
+        {busy ? t("updChecking") : st.updating ? TXT[lang].updating : app?.available ? t("updAvail", { v: app.available }) : t("updLatest", { v: st.version })}
+      </span>
+      <span className="muted help-sub">{t("libsTitle")}</span>
+      <span className="mono help-note">
+        {/* Н-14: как в окне — каждая встроенная библиотека и слой своей строкой */}
+        {t("libsBuiltin")}:{Object.entries(st.libs?.builtin || {}).map(([k, v]) => <span key={k}><br />{k} {v}</span>)}
+        {st.libs?.layer && <><br />{t("libsLayer")}:{Object.entries(st.libs.layer.libs).map(([k, v]) => <span key={k}><br />{k} {v}</span>)}
+          {st.libs.layer.trial ? ` (${t("libsTrial")})` : ""}</>}
+        {libs.some((p) => p.incompatible) ? <span className="muted"><br />{TXT[lang].newer} {libs.map((p) => p.incompatible).filter(Boolean).join(", ")}</span> : null}
+      </span>
+      {ready && <span className="pos help-note">{t("libsReady", { v: ready })}</span>}
+      <div className="lang">
+        {([["on", t("libsAuto")], ["notify", t("libsAsk")], ["off", t("libsOff")]] as const).map(([m, name]) => (
+          <button key={m} type="button" className={st.mode === m ? "on" : ""} onClick={() => post({ mode: m })}>{name}</button>
+        ))}
+      </div>
+      <div className="help-btns">
+        <button type="button" className="ghost wide-btn" disabled={busy} onClick={check}>{t("libsCheck")}</button>
+        {ready && <button type="button" className="save" disabled={st.updating || st.mode === "off"} onClick={() => post({ now: true })}>{t("libsApply")}</button>}
+      </div>
+    </>
   );
 }

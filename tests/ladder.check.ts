@@ -40,6 +40,7 @@ assert.equal(pnlOf({ side: "long", size: 2, entry: null }, ob), null);
 assert.equal(pnlOf({ side: "long", size: 2, entry: 100 }, null), null);
 assert.equal(tickText(0.055833, 0.000001), "0.055833");
 assert.equal(tickText(97000.1, 0.1), "97,000.1");
+assert.equal(tickText(97000.1, 0.1, "ru"), "97\u202f000.1"); // разделитель тысяч в RU — узкий пробел, как в окне
 // Своя лимитка дальше n тиков — сетка растягивается до неё (и не дальше 200 лишних тиков).
 const far = tickLadder(book, 0.1, 4, [2.0, 0.4, 1.15]);
 assert.equal(far.asks.length, 9); assert.equal(far.asks.at(-1)!.price, 2);

@@ -8,6 +8,10 @@
   В публичном режиме (--public) без учётной записи наружу не отдаётся ничего, кроме формы создания, и создать её
   можно только по одноразовой ссылке, которую сервер печатает в свой терминал / лог.
 - Сброс пароля — только из терминала сервера: `arbdesk reset-password`.
+- Без учётной записи доступ (R5) — по одноразовой ссылке входа: сервер печатает её при старте и кладёт в
+  DATA_DIR/login-link.txt (0600), новую даёт `arbdesk --login-link`. Ссылка меняется на cookie (HttpOnly,
+  SameSite=Strict, год). Ключ cookie и хэши ссылок — DATA_DIR/access.json (0600): так ссылку, выданную командой
+  в отдельном процессе, принимает уже работающий сервер, и cookie переживает перезапуск.
 """
 from __future__ import annotations
 
@@ -25,6 +29,9 @@ from . import settings
 
 COOKIE = "arbdesk_session"
 TTL = 30 * 24 * 3600
+ACCESS_COOKIE = "arbdesk_access"
+ACCESS_TTL = 365 * 24 * 3600
+LINK_TTL = 24 * 3600
 MIN_PASSWORD = 8
 USER_RE = re.compile(r"^[\w.@-]{3,40}$")
 _SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}
@@ -75,13 +82,19 @@ def save_account(user: str, password: str) -> None:
     salt = os.urandom(16)
     data = {"user": user, "salt": base64.b64encode(salt).decode(), "hash": _hash(password, salt),
             "key": secrets.token_hex(32), "created": int(time.time())}
-    f = _file()
+    _write_private(_file(), data)
+    setup_token = None
+
+
+def _write_private(f: Path, data: dict) -> None:
+    """JSON с правами 0600 с момента создания, замена целиком."""
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data), encoding="utf-8")
+    tmp.unlink(missing_ok=True)
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(data))
     os.chmod(tmp, 0o600)
     tmp.replace(f)
-    setup_token = None
 
 
 def check_password(user: str, password: str) -> bool:
@@ -113,6 +126,64 @@ def session_user(cookie: str | None, now: float | None = None) -> str | None:
     if not hmac.compare_digest(sig, want) or user != acc["user"] or exp_i < (time.time() if now is None else now):
         return None
     return user
+
+
+# ---------- доступ без учётной записи: одноразовая ссылка → cookie ----------
+def _access_file() -> Path:
+    return settings.DATA_DIR / "access.json"
+
+
+def _access() -> dict:
+    try:
+        d = json.loads(_access_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        d = {}
+    if not d.get("key"):
+        d = {"key": secrets.token_hex(32), "links": {}}
+        _write_private(_access_file(), d)
+    return d
+
+
+def _digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def new_link_token(now: float | None = None) -> str:
+    """Новая одноразовая ссылка входа (сутки). В файле — только её хэш."""
+    now = time.time() if now is None else now
+    token = secrets.token_urlsafe(24)
+    d = _access()
+    d["links"] = {h: exp for h, exp in (d.get("links") or {}).items() if exp > now}
+    d["links"][_digest(token)] = now + LINK_TTL
+    _write_private(_access_file(), d)
+    return token
+
+
+def redeem_link(token: str | None, now: float | None = None) -> bool:
+    """Ссылка верна и ещё не использована — погасить её."""
+    if not token:
+        return False
+    d = _access()
+    exp = (d.get("links") or {}).pop(_digest(token), None)
+    if exp is None:
+        return False
+    _write_private(_access_file(), d)
+    return exp > (time.time() if now is None else now)
+
+
+def make_access(now: float | None = None) -> str:
+    exp = int((time.time() if now is None else now) + ACCESS_TTL)
+    return f"{exp}.{hmac.new(_access()['key'].encode(), f'access.{exp}'.encode(), hashlib.sha256).hexdigest()}"
+
+
+def access_ok(cookie: str | None, now: float | None = None) -> bool:
+    try:
+        exp, sig = (cookie or "").split(".")
+        exp_i = int(exp)
+    except ValueError:
+        return False
+    want = hmac.new(_access()["key"].encode(), f"access.{exp}".encode(), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, want) and exp_i >= (time.time() if now is None else now)
 
 
 def throttled(ip: str, now: float | None = None) -> int:

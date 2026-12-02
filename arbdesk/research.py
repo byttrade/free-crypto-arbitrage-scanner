@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 from . import settings
 from .market import load_candles, load_ohlc, liquid_bases
@@ -11,7 +12,7 @@ _pairs: list[dict] = []
 _running = False
 _last = 0
 _status = "idle"
-_cache: dict[str, list[tuple[int, float]]] = {}
+_cache: dict[str, tuple[int, list[tuple[int, float]]]] = {}  # ключ → (номер 4h-свечи загрузки, свечи)
 _hist: dict[str, dict[str, list[tuple[int, float]]]] = {}
 _PAGE = 200
 _TF_MS = 4 * 60 * 60 * 1000
@@ -26,14 +27,18 @@ def info() -> dict:
 
 
 async def _candles(venue: str, symbol: str) -> list[tuple[int, float]]:
-    key = f"{venue}|{symbol}"
+    key, bar = f"{venue}|{symbol}", _now_ms() // _TF_MS
     hit = _cache.get(key)
-    if hit and len(hit) > 50:
-        return hit
+    if hit and hit[0] == bar and len(hit[1]) > 50:  # до закрытия текущей 4h-свечи данные те же
+        return hit[1]
     data = await load_candles(venue, symbol, "perp", "4h", 500)
     if len(data) > 50:
-        _cache[key] = data
+        _cache[key] = (bar, data)
     return data
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
 
 
 def _compute(series: dict, cfg: dict) -> list[dict]:
@@ -114,6 +119,12 @@ async def run() -> None:
         _status = "готово"
         path = settings.DATA_DIR / "research.json"
         path.write_text(json.dumps({"lastRun": _last, "count": len(_pairs)}), encoding="utf-8")
+    except asyncio.CancelledError:
+        # ccxt/aiohttp отменяют свой запрос изнутри при обрыве: раньше это рвало цикл и расчёт перезапускался через 13 с,
+        # пока прежний ещё считал в потоке. Это сбой сети, а не остановка.
+        if asyncio.current_task().cancelling():
+            raise
+        _status = "idle"
     except Exception as e:
         _status = str(e)[:200]
     finally:

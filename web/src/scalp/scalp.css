@@ -1,0 +1,46 @@
+/* Форма «Скальпинг» (веб): размеры панелей — из layout.ts, тут только оформление. */
+.sc-page { position: fixed; inset: 0; background: var(--surface); color: var(--text); font: 12px var(--sans); overflow: hidden; }
+.sc-empty { padding: 24px; font-family: var(--mono); color: var(--muted); }
+.sc-head { display: flex; align-items: center; gap: 8px; padding: 0 8px; border-bottom: 1px solid var(--line); background: var(--top-bg);
+  white-space: nowrap; overflow: hidden; box-sizing: border-box; }
+.sc-head label { display: flex; align-items: center; gap: 4px; color: var(--muted); }
+.sc-head select, .sc-head input, .sc-set input { background: var(--surface-2); color: var(--text); border: 1px solid var(--line); border-radius: 4px;
+  font: 11px var(--mono); height: 22px; padding: 0 4px; }
+.sc-sym { font-size: 13px; }
+.sc-num { width: 64px; }
+.sc-keysel { max-width: 150px; }
+.sc-speed { position: relative; flex: 1; min-width: 120px; height: 20px; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+.sc-speed i { position: absolute; inset: 0 auto 0 0; background: var(--amber-bg); border-right: 2px solid var(--warn); }
+.sc-speed em { position: relative; font: 11px var(--mono); font-style: normal; padding: 0 6px; line-height: 20px; }
+.sc-btn { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 4px; height: 22px; padding: 0 8px; cursor: pointer; font: 11px var(--sans); }
+.sc-btn.on { border-color: var(--warn); color: var(--warn); }
+.sc-body { position: absolute; inset: 0; pointer-events: none; }
+.sc-body canvas { position: absolute; display: block; pointer-events: auto; }
+.sc-ladder { cursor: pointer; }
+.sc-err { position: absolute; padding: 2px 8px; background: var(--amber-bg); border: 1px solid var(--amber-line); color: var(--warn); font: 11px var(--mono);
+  border-radius: 4px; }
+.sc-foot { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 6px; padding: 0 8px; border-top: 1px solid var(--line);
+  background: var(--top-bg); white-space: nowrap; overflow: hidden; box-sizing: border-box; font: 11px var(--mono); }
+.sc-vol { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 4px; height: 20px; padding: 0 6px; font: 11px var(--mono); cursor: pointer; }
+.sc-vol.on { background: var(--accent); color: #000; border-color: var(--accent); }
+.sc-pos { margin-left: 8px; }
+.sc-note { margin-left: auto; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.sc-set { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; align-items: center; justify-content: center; z-index: 20; }
+.sc-set-card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; width: min(720px, 94vw);
+  max-height: 90vh; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.sc-set-top { display: flex; justify-content: space-between; align-items: center; }
+.sc-set-err { color: var(--ask); margin: 0; }
+.sc-set-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; }
+.sc-set-row { display: flex; align-items: center; gap: 6px; }
+.sc-set-row > span, .sc-set-row > label { flex: 1; }
+.sc-key { min-width: 90px; background: var(--surface-2); color: var(--text); border: 1px solid var(--line); border-radius: 4px; height: 22px; font: 11px var(--mono); cursor: pointer; }
+.sc-key.on { border-color: var(--warn); color: var(--warn); }
+.sc-set-vols { display: flex; gap: 8px; align-items: center; }
+.sc-set-vols input { flex: 1; }
+.sc-menu-dim { position: fixed; inset: 0; z-index: 15; }
+.sc-menu { position: fixed; width: 230px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; }
+.sc-menu-it { height: 28px; text-align: left; padding: 0 10px; background: transparent; border: 0; border-radius: 6px; color: var(--text); font: 12px var(--sans);
+  cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sc-menu-it:hover:not(:disabled) { background: var(--panel-2); }
+.sc-menu-it:disabled { opacity: 0.4; cursor: default; }
+.sc-menu-it.bid { color: var(--bid); } .sc-menu-it.ask { color: var(--ask); }

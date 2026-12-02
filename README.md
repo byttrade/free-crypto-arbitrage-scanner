@@ -70,8 +70,9 @@ pip install free-crypto-arbitrage-scanner
 arbdesk
 ```
 
-The browser opens **http://127.0.0.1:8780** by itself — the first screen asks for a login and a password (or *Skip*
-to use it without a password on this computer). Quotes appear in ~30 seconds, no API keys needed for scanning.
+The browser opens **http://127.0.0.1:8780** by itself through a one-time sign-in link (the terminal prints it too,
+and it is saved to `login-link.txt` in the data folder; a new one: `arbdesk --login-link`). The first screen asks for
+a login and a password (or *Skip* to use it without a password on this computer). Quotes appear in ~30 seconds, no API keys needed for scanning.
 Python 3.11+.
 
 <details>
@@ -82,7 +83,8 @@ git clone https://github.com/byttrade/free-crypto-arbitrage-scanner.git && cd fr
 docker compose up -d --build
 ```
 
-Then open http://127.0.0.1:8780.
+Then open the one-time sign-in link from `docker compose logs terminal` (a new one:
+`docker compose exec terminal arbdesk --login-link`).
 </details>
 
 <details>
@@ -94,8 +96,15 @@ pip install .
 arbdesk
 ```
 
-UI development: `npm run dev:web` (Vite on :5173, API on :8780).
+UI development: `npm run dev:web` (Vite on :5173, API on :8780); open the sign-in link with port 5173 instead of 8780.
 </details>
+
+## 🆕 New in 0.3.0
+
+Scalping form (order book ladder with densities, footprint clusters, volume profile, tape, trading by click and hotkeys),
+Trade tab with TP/SL and conditional orders (stop entry, trailing, OCO), per-key risk limits and a panic button,
+portfolio across exchanges, trade history from exchanges into the diary, installable PWA
+and security fixes for the key vault — see [CHANGELOG.md](CHANGELOG.md). Updating from 0.2.4 is recommended.
 
 ## ✨ Features
 
@@ -167,6 +176,10 @@ The diary is stored locally in `trades.json` on the `terminal-data` volume — n
 Default triggers (all configurable): spread ≥ **0.35%**, widening **+0.12% in 20 s**, funding ≥ **0.08%**,
 watchlist net ≥ **0.1%**, 24h volume ≥ **$500k**, **180 s** cooldown per pair, global rate limit per minute.
 
+Alerts keep working with the browser tab hidden: while Telegram is set up or an open tab has
+notifications on, scanner quotes refresh at least every 3 s (faster while Spreads or Funding is on screen). With nowhere
+to send alerts — every 12 s, so a spread alert may come up to 12 s late.
+
 ## 🌍 Access from anywhere
 
 Run ArbDesk on a home computer or a VPS and open it from your phone or laptop.
@@ -178,7 +191,7 @@ Run ArbDesk on a home computer or a VPS and open it from your phone or laptop.
 ssh -N -L 8780:127.0.0.1:8780 user@your-server
 ```
 
-Then open http://127.0.0.1:8780 on your computer. Nothing is reachable from the internet and the traffic is encrypted
+Then open on your computer the sign-in link that `arbdesk --login-link` prints on the server. Nothing is reachable from the internet and the traffic is encrypted
 by SSH. Tailscale or WireGuard work the same way.
 
 **Open to the network, with a login and a password:**
@@ -231,7 +244,11 @@ without a manual upgrade.
 ## 🔐 Security
 
 - With a login and password the API and the socket open only after sign-in. Without one the panel accepts requests
-  only from `127.0.0.1` / `localhost` (add hosts via `ALLOWED_HOSTS=host1,host2`).
+  only from `127.0.0.1` / `localhost` (add hosts via `ALLOWED_HOSTS=host1,host2`) and only from a browser that opened
+  the one-time sign-in link: it is printed at start and saved to `login-link.txt` (mode 600) in the data folder,
+  works once for 24 hours and turns into an HttpOnly, SameSite=Strict cookie for a year. A new link:
+  `arbdesk --login-link`. Other programs on the computer (even with a fake `Origin`) get 401. Your own script can pass
+  the core token in the `X-ArbDesk-Token` header: set it with `ARBDESK_TOKEN` when starting `arbdesk`.
   Requests and sockets from foreign sites are always rejected (403).
 - Exchange API keys are stored **encrypted** and unlocked with your secret; demo/testnet keys are supported.
 - Every action with a live key (except cancel) asks for confirmation. Opening a pair never retries an order blindly:
@@ -252,6 +269,17 @@ Exchange connectivity is built on **[bytx](https://pypi.org/project/bytx/)** —
 (the same one as in [free-crypto-trading-bot](https://github.com/byttrade/free-crypto-trading-bot)).
 Order books, trades and best prices of visible pairs stream over WebSocket; the market-wide scan uses REST snapshots
 every 1.5–3 s. Backend — FastAPI, frontend — React + Vite + lightweight-charts.
+
+## 💰 Why it is free
+
+ArbDesk has no subscription and takes no share of your profit. Orders go out with BYTtrade broker attribution
+(see *Auto-update* above), and the exchange pays BYTtrade part of the trading fee **it already charges you** —
+your fee rate is the same as without ArbDesk.
+
+Where our agreement with an exchange allows it, part of that share comes back to you as a **rebate**. The key
+dialog shows, next to each key, the rebate rate, a sign-up link and an estimate of what you saved over the last
+30 days (from the fees of your live trades in the diary). Rates appear only for exchanges with a confirmed
+agreement; everywhere else the dialog says *no data* — we do not show numbers we cannot back.
 
 ## ⚠️ Disclaimer
 

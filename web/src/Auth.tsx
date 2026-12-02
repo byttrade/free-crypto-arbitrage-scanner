@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useI18n } from "./i18n";
 
-type Status = { account: boolean; user: string | null; authed: boolean; public: boolean; setup: boolean; needToken: boolean };
+type Status = { account: boolean; user: string | null; authed: boolean; public: boolean; setup: boolean; needToken: boolean; needLink: boolean };
 
 const SKIP = "arbdesk.skipSetup";
 const TXT = {
@@ -16,6 +16,7 @@ const TXT = {
     short: "At least 8 characters", logout: "Sign out", protect: "Set a password",
     badLogin: "Login: 3–40 letters, digits or . _ @ -", wrong: "Wrong login or password",
     wait: "Too many attempts, wait {s} s", expired: "The link was already used or expired — take a new one from the server terminal",
+    linkNeeded: "Open ArbDesk with the one-time sign-in link printed by `arbdesk` at start (also in login-link.txt in the data folder). New link: `arbdesk --login-link` (Docker: `docker compose exec terminal arbdesk --login-link`).",
   },
   ru: {
     setupTitle: "Создайте вход", setupLead: "Защитите панель паролем — с ним ArbDesk откроется с любого устройства.",
@@ -28,6 +29,7 @@ const TXT = {
     short: "Не короче 8 символов", logout: "Выйти", protect: "Задать пароль",
     badLogin: "Логин: 3–40 символов — буквы, цифры, . _ @ -", wrong: "Неверный логин или пароль",
     wait: "Слишком много попыток, подождите {s} с", expired: "Ссылка уже использована или устарела — возьмите новую в терминале сервера",
+    linkNeeded: "Откройте ArbDesk по одноразовой ссылке входа, которую `arbdesk` печатает при запуске (она же — в login-link.txt в папке данных). Новая ссылка: `arbdesk --login-link` (Docker: `docker compose exec terminal arbdesk --login-link`).",
   },
 };
 
@@ -48,6 +50,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   let screen: ReactNode = null;
   if (st.account && !st.authed) screen = <Form mode="login" />;
   else if (!st.account && st.public) screen = token ? <Form mode="setup" token={token} /> : <Note k="tokenMissing" />;
+  else if (!st.account && st.needLink) screen = <Note k="linkNeeded" />;
   else if (!st.account && !st.authed) screen = <Note k="localOnly" />;
   else if (!st.account && st.setup && !skip) screen = <Form mode="setup" onSkip={() => {
     try { localStorage.setItem(SKIP, "1"); } catch { /* приватное окно */ }
@@ -67,7 +70,7 @@ function Shell({ children }: { children: ReactNode }) {
   );
 }
 
-function Note({ k }: { k: "tokenMissing" | "localOnly" }) {
+function Note({ k }: { k: "tokenMissing" | "localOnly" | "linkNeeded" }) {
   const { lang } = useI18n();
   return <Shell><p className="auth-lead">{TXT[lang][k]}</p></Shell>;
 }

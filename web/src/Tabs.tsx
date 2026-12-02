@@ -1,6 +1,6 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useLayoutEffect, useRef, useState } from "react";
 
-type Item = { id: string; label: string };
+type Item = { id: string; label: string; short?: string; sep?: boolean }; // sep — черта между группами перед пунктом (Р2); short — подпись, когда шапке тесно
 
 export function Tabs({
   items,
@@ -47,8 +47,9 @@ export function Tabs({
         }}
       />
       {items.map((item) => (
+        <Fragment key={item.id}>
+        {item.sep && <i className="tray-sep" aria-hidden />}
         <button
-          key={item.id}
           type="button"
           ref={(el) => {
             if (el) refs.current.set(item.id, el);
@@ -57,8 +58,9 @@ export function Tabs({
           className={item.id === value ? "on" : ""}
           onClick={() => onChange(item.id)}
         >
-          {item.label}
+          {item.short ? <><span className="lbl-full">{item.label}</span><span className="lbl-short">{item.short}</span></> : item.label}
         </button>
+        </Fragment>
       ))}
     </div>
   );

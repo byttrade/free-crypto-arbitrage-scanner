@@ -52,7 +52,8 @@ def _app():
 
 
 def test_middleware_blocks_foreign_origin_http_and_ws():
-    c = TestClient(_app(), base_url="http://127.0.0.1:8780")
+    from arbdesk import guard
+    c = TestClient(_app(), base_url="http://127.0.0.1:8780", headers={guard.TOKEN_HEADER: guard.TOKEN})
     assert c.post("/api/x").status_code == 200
     assert c.post("/api/x", headers={"Origin": "https://evil.example"}).status_code == 403
     with c.websocket_connect("ws://127.0.0.1:8780/ws", headers={"Origin": "http://127.0.0.1:8780"}) as s:
@@ -60,6 +61,19 @@ def test_middleware_blocks_foreign_origin_http_and_ws():
     with pytest.raises(WebSocketDisconnect):
         with c.websocket_connect("ws://127.0.0.1:8780/ws", headers={"Origin": "https://evil.example"}) as s:
             s.receive_text()
+
+
+def test_ws_needs_core_token_or_access_cookie():
+    """R5: без cookie ссылки входа сокет закрыт и с «правильным» Origin; токен ядра — для своих скриптов."""
+    from arbdesk import guard
+    c = TestClient(_app(), base_url="http://127.0.0.1:8780")
+    for h in ({}, {guard.TOKEN_HEADER: "wrong"}, {"Origin": "http://localhost:5173"}):
+        with pytest.raises(WebSocketDisconnect):
+            with c.websocket_connect("ws://127.0.0.1:8780/ws", headers=h) as s:
+                s.receive_text()
+    with c.websocket_connect("ws://127.0.0.1:8780/ws", headers={guard.TOKEN_HEADER: guard.TOKEN}) as s:
+        assert s.receive_text() == "hi"
+    assert c.post("/api/x").status_code == 401 and len(guard.TOKEN) >= 32
 
 
 def test_token_masked_and_mask_not_saved():
@@ -97,8 +111,8 @@ class _Sock:
     def __init__(self):
         self.acks = []
 
-    async def send_text(self, text):
-        self.acks.append(json.loads(text))
+    async def send(self, msg):  # подписчик hub
+        self.acks.append(msg)
 
 
 class _Ex:
@@ -351,6 +365,20 @@ def test_pair_partial_needs_user_and_chase_fixes(monkeypatch, tmp_path):
     assert ok and row["status"] == "open" and exb.sent[-1][0] == "sell"
 
 
+def test_pair_unwound_to_zero_is_closed_with_pnl(monkeypatch, tmp_path):
+    # Одна нога не исполнилась, другую выровняли до нуля: связка закрыта, PnL = деньги ордеров минус комиссии.
+    arb_exec, exa, exb, msg = _pair_setup(monkeypatch, tmp_path, sell_fill=0.0)
+    asyncio.run(arb_exec.open_pair(msg))
+    row = arb_exec.journal()[-1]
+    assert row["status"] == "partial"
+    ok, _ = asyncio.run(arb_exec.fix_pair({"id": row["id"], "action": "unwind"}))
+    p = arb_exec.pnl(row)
+    assert ok and row["status"] == "closed" and row.get("closedAt") and exa.sent[-1][2]   # выравнивание — reduce-only
+    buy = row["legs"][0]
+    cash = buy["fixes"][0]["filled"] * buy["fixes"][0]["avg"] - buy["filled"] * buy["avg"]
+    assert p["pnl"] is not None and abs(p["pnl"] - (cash - p["fees"])) < 1e-9 and p["pnl"] < 0
+
+
 def test_pair_live_needs_confirm(monkeypatch, tmp_path):
     from arbdesk import trade
     arb_exec, exa, exb, msg = _pair_setup(monkeypatch, tmp_path)
@@ -465,8 +493,8 @@ def test_diary_csv_import_formats_and_dedup(monkeypatch, tmp_path):
 
 def test_diary_api(monkeypatch, tmp_path):
     _diary_tmp(monkeypatch, tmp_path)
-    from arbdesk import main
-    c = TestClient(main.app, base_url="http://127.0.0.1")
+    from arbdesk import guard, main
+    c = TestClient(main.app, base_url="http://127.0.0.1", headers={guard.TOKEN_HEADER: guard.TOKEN})
     t = {"openedAt": "2026-11-02T10:00:00Z", "closedAt": "2026-11-02T11:00:00Z", "symbol": "BTC/USDT",
          "side": "long", "qty": 1, "entry": 100, "exit": 103, "fees": 1, "strategy": "Trend", "venue": "Bybit"}
     tid = c.post("/api/diary", json=t).json()["trade"]["id"]
@@ -475,6 +503,9 @@ def test_diary_api(monkeypatch, tmp_path):
     assert v["report"]["kpi"]["pnl"] == 2 and v["options"]["strategies"] == ["trend"] and v["options"]["venues"] == ["bybit"]
     assert c.get("/api/diary", params={"strategy": "spread"}).json()["total"] == 0
     assert "BTC" in c.get("/api/diary/export.csv").text
+    if main.taxexport:  # Koinly и 3-НДФЛ — Pro
+        assert "realized gain" not in c.get("/api/diary/koinly.csv").text.splitlines()[1]  # спот — обмен, не итог
+        assert "BTC/USDT" in c.get("/api/diary/ndfl.csv").text  # без rub=1 — без запросов к ЦБ
     assert c.delete(f"/api/diary/{tid}").json()["ok"] and c.get("/api/diary").json()["total"] == 0
 
 
@@ -506,6 +537,9 @@ def _close_setup(monkeypatch, pos):
     sent, acks = [], []
 
     class Ex:
+        def supports(self, feature, trigger_by=None):  # условные ордера: биржа ничего не умеет — всё на стороне ArbDesk
+            return False
+
         async def ws_place_order(self, symbol, side, **k):
             await asyncio.sleep(0.01)
             sent.append((side, k))
@@ -523,6 +557,7 @@ def _close_setup(monkeypatch, pos):
     monkeypatch.setattr(trade, "push_positions", nop)
     monkeypatch.setattr(trade, "_remember", lambda *a: None)
     monkeypatch.setattr(trade, "_reconcile", nop)
+    monkeypatch.setattr(trade, "TPSL_GAP_SEC", 0)  # пауза между чтениями TP/SL — своя проверка, здесь не мешает
     from arbdesk import integrity
     monkeypatch.setattr(integrity, "gate", lambda *a: asyncio.sleep(0, result=None))
     return trade, sent, acks, {"venue": "bybit", "kind": "perp", "keyId": "k", "symbol": "X/USDT:USDT"}
@@ -605,8 +640,13 @@ def test_new_tab_gets_positions_snapshot(monkeypatch):
     pos = NS(symbol="X/USDT:USDT", side="long", size=2.0, entry_price=1.0, unrealized_pnl=0.1, leverage=5, liquidation_price=None)
     s = trade.Session({"id": "k", "venue": "bybit", "demo": True}, "perp", None, NS(open_orders=[]), NS(positions=[pos]))
     monkeypatch.setattr(trade, "_sessions", {("k", "perp"): s})
+    s.orders.open_orders = [  # перп, ордер спота на том же едином счёте, неполное обновление при снятии
+        NS(id="1", symbol="X/USDT:USDT", side="buy", price=1.0, size=2, filled=0, status="open"),
+        NS(id="2", symbol="X/USDT", side="buy", price=1.0, size=2, filled=0, status="open"),
+        NS(id="3", symbol="X/USDT:USDT", side=None, price=None, size=None, filled=None, status=None)]
     msgs = trade.snapshot()
     assert [m["type"] for m in msgs] == ["orders", "positions"] and msgs[1]["rows"][0]["size"] == 2.0
+    assert [r["id"] for r in msgs[0]["rows"]] == ["1"]
 
 
 def test_close_and_market_resync_position(monkeypatch):
@@ -669,6 +709,17 @@ def test_tpsl_set_modify_clear(monkeypatch):
     assert calls[-1] == ("cancel", {"side": "long", "kind": "take_profit"}) and acks[-1][0]
     asyncio.run(trade.handle(None, {**msg}))
     assert acks[-1] == (False, "укажите цену TP или SL")
+    calls.clear()
+    asyncio.run(trade.handle(None, {**msg, "sl": 96, "triggerBy": "mark"}))
+    assert calls[-1] == ("set", {"stop_loss": 96.0, "side": "long", "trigger_by": "mark"})  # заглушка сняла всё
+    asyncio.run(trade.handle(None, {**msg, "sl": 95, "triggerBy": "last"}))
+    assert calls[-1] == ("modify", "stop_loss", {"stop_loss": 95.0, "trigger_by": "last"})
+    asyncio.run(trade.handle(None, {**msg, "tp": 120, "size": 0.5, "triggerBy": "last"}))  # частичный TP — новый ордер
+    assert calls[-1] == ("set", {"take_profit": 120.0, "side": "long", "size": 0.5, "trigger_by": "last"})
+    asyncio.run(trade.handle(None, {**msg, "tp": 120, "triggerBy": "index"}))
+    assert acks[-1] == (False, "триггер TP/SL: last или mark")
+    asyncio.run(trade.handle(None, {**msg, "tp": 120, "size": 3}))
+    assert acks[-1] == (False, "объём TP/SL больше позиции")
 
 
 def test_fill_event_once(monkeypatch):
@@ -679,8 +730,8 @@ def test_fill_event_once(monkeypatch):
 
     async def bc(msg):
         sent.append(msg)
-    import arbdesk.main as main
-    monkeypatch.setattr(main, "broadcast", bc)
+    import arbdesk.hub as hub
+    monkeypatch.setattr(hub, "broadcast", bc)
     monkeypatch.setattr(trade, "push_orders", lambda s: asyncio.sleep(0))
     s = trade.Session({"id": "k", "venue": "bitget", "demo": True}, "perp", None, None, None)
 
@@ -689,8 +740,154 @@ def test_fill_event_once(monkeypatch):
         trade._on_order(s, o)
         trade._on_order(s, o)
         trade._on_order(s, NS(id="2", status="canceled", filled=0.0, average=None, price=0.1, side="buy", symbol="D/USDT:USDT"))
+        spot = trade.Session({"id": "k", "venue": "bitget", "demo": True}, "spot", None, None, None)
+        trade._on_order(spot, o)  # единый счёт: спот-сессия видит ордер перпа — не её исполнение
         await asyncio.sleep(0.01)
     asyncio.run(run())
     fills = [m for m in sent if m["type"] == "fill"]
     assert fills == [{"type": "fill", "keyId": "k", "venue": "bitget", "kind": "perp", "demo": True,
                       "symbol": "D/USDT:USDT", "side": "buy", "price": 0.1, "size": 5.0}]
+
+
+def test_unknown_outcome_and_network_error_never_resend(monkeypatch):
+    # Обрыв во время ордера: одна попытка, сверка с биржей, понятный текст вместо URL биржи.
+    from types import SimpleNamespace as NS
+
+    import ccxt
+    from bytx import errors
+    trade, sent, acks, base = _close_setup(monkeypatch, NS(size=2.0, side="long", contracts=None))
+    synced = []
+
+    async def rec(session):
+        synced.append(session.key_id)
+    monkeypatch.setattr(trade, "_reconcile", rec)
+    s = trade._sessions[("k", "perp")]
+    for exc in (errors.UnknownOutcome("lost"), ccxt.NetworkError("bybit GET https://api-demo.bybit.com/v5/x")):
+        async def boom(symbol, side, _e=exc, **k):
+            sent.append(side)
+            raise _e
+        s.ex.ws_place_order = boom
+
+        async def run():
+            await trade.handle(None, {**base, "type": "place", "side": "buy", "price": 1, "notional": 50})
+            await asyncio.sleep(0.01)
+        asyncio.run(run())
+    assert sent == ["buy", "buy"] and synced == ["k", "k"]
+    assert "неизвестен" in acks[0][1] and acks[1][1].startswith("нет связи с биржей") and "http" not in acks[1][1]
+
+
+def test_stop_cancels_book_loads_before_clients_close(monkeypatch):
+    # Загрузка стакана, начатая перед выходом, отменяется до закрытия клиентов: иначе ccxt откроет новую сессию.
+    from types import SimpleNamespace as NS
+
+    from arbdesk import depth
+    started, cancelled = [], []
+
+    class Ex:
+        async def order_book(self, symbol, n):
+            started.append(symbol)
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                cancelled.append(symbol)
+                raise
+    monkeypatch.setattr(depth, "client", lambda venue, kind: Ex())
+    monkeypatch.setattr(depth, "_books", {})
+
+    async def run():
+        depth.refresh([{"kind": "perp", "buyVenue": "a", "buySymbol": "X", "sellVenue": "b", "sellSymbol": "Y"}])
+        await asyncio.sleep(0.01)
+        await asyncio.wait_for(depth.stop(), 1)
+    asyncio.run(run())
+    assert sorted(started) == sorted(cancelled) == ["X", "Y"] and not depth._jobs
+
+
+def test_post_only_cancelled_by_exchange_is_reported(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    import arbdesk.hub as hub
+    from arbdesk import trade
+    sent = []
+
+    async def bc(msg):
+        sent.append(msg)
+    monkeypatch.setattr(hub, "broadcast", bc)
+    monkeypatch.setattr(trade, "push_orders", lambda s: asyncio.sleep(0))
+    s = trade.Session({"id": "k", "venue": "bybit", "demo": True}, "perp", None, None, None)
+    s.post_only |= {"1", "2", "3"}
+    o = lambda i, st, f=0.0: NS(id=i, status=st, filled=f, average=None, price=9.3, side="buy", symbol="L/USDT:USDT")
+
+    async def run():
+        trade._on_order(s, o("1", "canceled"))      # биржа сняла: сообщить
+        trade._on_order(s, o("1", "canceled"))      # повторное обновление — не второе сообщение
+        trade._on_order(s, o("2", "closed", 5.0))   # исполнился — это fill, не снятие
+        s.post_only.discard("3")                    # снимает пользователь (как action == "cancel")
+        trade._on_order(s, o("3", "canceled"))
+        await asyncio.sleep(0.01)
+    asyncio.run(run())
+    gone = [m for m in sent if m["type"] == "order_ack"]
+    assert len(gone) == 1 and "снят биржей" in gone[0]["text"] and not gone[0]["ok"] and not s.post_only
+
+
+def test_tracker_bursts_coalesce_into_one_message(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from arbdesk import trade
+    pushed = []
+
+    async def push(session):
+        pushed.append(session.key_id)
+    monkeypatch.setattr(trade, "push_positions", push)
+    monkeypatch.setattr(trade, "COALESCE_SEC", 0.02)
+    s = trade.Session({"id": "k", "venue": "bybit", "demo": True}, "perp", None, None, None)
+    s.tpsl_seen.add("X/USDT:USDT")
+
+    async def run():
+        for _ in range(35):
+            trade._on_position(s, NS(size=1.0, symbol="X/USDT:USDT"))
+        await asyncio.sleep(0.05)
+        trade._on_position(s, NS(size=1.0, symbol="X/USDT:USDT"))  # после отправки — снова доходит
+        await asyncio.sleep(0.05)
+    asyncio.run(run())
+    assert pushed == ["k", "k"] and not s.soon
+
+
+def test_quote_clients_load_only_their_market_type_and_spot_polls_slower(monkeypatch):
+    """Bitget/HTX: клиенту котировок — только свой тип рынков (у ccxt по умолчанию и спот, и своп — лишние сотни МБ).
+    Спот опрашивается реже перпа: разбор тикеров всех монет — главная нагрузка ядра."""
+    import asyncio
+    from types import SimpleNamespace as NS
+
+    from arbdesk import market
+
+    made = []
+    monkeypatch.setattr(market, "create_exchange", lambda name, **kw: made.append((name, kw.get("market", "swap"), kw.get("options"))) or NS(ccxt=NS(has={}, fetch_markets=None)))
+    for name in ("perp", "spot", "fund_ex", "status"):
+        monkeypatch.setattr(market, name, {})
+    market.open_clients()
+    opts = {(n, m): o for n, m, o in made}
+    assert opts[("bitget", "swap")] == {"fetchMarkets": ["swap"]} and opts[("bitget", "spot")] == {"fetchMarkets": ["spot"]}
+    assert opts[("htx", "spot")]["fetchMarkets"]["types"] == {"spot": True, "linear": False, "inverse": False}
+    assert opts[("binance", "swap")] == {"fetchMarkets": ["linear"]} and opts[("binance", "spot")] == {"fetchMarkets": ["spot"]}
+    assert opts[("bingx", "swap")] == {"fetchMarkets": {"arbdesk": "perp"}}  # свой ключ кэша рынков bytx
+
+    gaps = []
+
+    async def no_poll(*a):
+        return None
+
+    async def sleep(sec):
+        gaps.append(sec)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(market, "_poll_one", no_poll)
+    monkeypatch.setattr(market, "_last_ok", {"okx:perp": (0, 1), "okx:spot": (0, 1)})
+    monkeypatch.setattr(market, "_nap", sleep)
+    monkeypatch.setattr(market, "scan_fast", True)  # M7: эти паузы — частый режим (сканер виден)
+    for kind in ("perp", "spot"):
+        monkeypatch.setitem(market.status, f"okx:{kind}", None)
+        try:
+            asyncio.run(market._poller("okx", kind, None))
+        except asyncio.CancelledError:
+            pass
+    assert gaps == [market.POLL_GAP_DEFAULT, market.POLL_GAP_SPOT]

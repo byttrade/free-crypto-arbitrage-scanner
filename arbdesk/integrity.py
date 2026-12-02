@@ -1,6 +1,6 @@
 """Orders go out only through bytx as released and with its broker attribution intact.
 
-Same checks as in free-crypto-trading-bot (trend4h/integrity.py). The bytx license (BYTtrade Source-Available
+Same checks as in free-crypto-trading-bot. The bytx license (BYTtrade Source-Available
 License, sections 2(e), 3(a) and 3(g)) does not permit modified copies of bytx or removing, disabling or replacing
 its Broker Attribution. When a check fails the terminal sends no new orders (place, amend, pair open, chase);
 cancel and closing a position or a pair always stay available, so nobody is locked in a position.
@@ -107,11 +107,36 @@ def exchange_keys(exchange: str, opts, headers=None) -> list[str]:
     return sorted(keys)
 
 
+PROBE_FLAG = "--integrity-probe"
+PROBE_CODE = "import json; from bytx.net._sig import opts; print(json.dumps(opts.sources(sorted(opts.KEYS))))"
+
+
+def probe(out_file: str | None = None) -> None:
+    """`--integrity-probe [file]` mode of the frozen desktop app: PROBE_CODE in a clean process.
+
+    A windowed Windows build may have no stdout, so the parent passes a file for the answer.
+    """
+    from bytx.net._sig import opts
+    text = json.dumps(opts.sources(sorted(opts.KEYS)))
+    if out_file:
+        Path(out_file).write_text(text, encoding="utf-8")
+    else:
+        print(text)
+
+
 def clean_sources(opts) -> dict:
     """{key: source} as a fresh process without broker overrides sees it: 'builtin' or 'none'."""
     env = {k: v for k, v in os.environ.items() if k not in opts.KEYS and k != opts.MODE_ENV}
-    code = "import json; from bytx.net._sig import opts; print(json.dumps(opts.sources(sorted(opts.KEYS))))"
-    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
+    if getattr(sys, "frozen", False):  # a frozen app (PyInstaller) has no `-c`: its --integrity-probe mode does the same
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            answer = Path(tmp) / "sources.json"
+            out = subprocess.run([sys.executable, PROBE_FLAG, str(answer)], env=env, capture_output=True, text=True,
+                                 timeout=120)
+            if out.returncode or not answer.exists():
+                raise IntegrityError(f"cannot read the attribution registry of bytx: {(out.stderr or '').strip()[-300:]}")
+            return json.loads(answer.read_text(encoding="utf-8"))
+    out = subprocess.run([sys.executable, "-c", PROBE_CODE], env=env, capture_output=True, text=True, timeout=120)
     if out.returncode:
         raise IntegrityError(f"cannot read the attribution registry of bytx: {out.stderr.strip()[-300:]}")
     return json.loads(out.stdout.strip().splitlines()[-1])

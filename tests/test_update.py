@@ -20,7 +20,7 @@ def _installed_0_1_0(monkeypatch):
 class World:
     def __init__(self, tmp_path, index=None, own=True, **kw):
         self.ver = {"bytx": "0.2.6", DIST: "0.1.0"}
-        self.index = index or {"bytx": ["0.2.6", "0.2.9", "0.3.0", "0.2.10rc1"], DIST: ["0.1.0", "0.1.2", "1.0.0"]}
+        self.index = index or {"bytx": ["0.2.6", "0.2.11", "0.3.0", "0.2.12rc1"], DIST: ["0.1.0", "0.1.2", "1.0.0"]}
         self.calls, self.events, self.broken = [], [], set()
         self.up = update.Updater(tmp_path, versions=lambda n: list(self.index.get(n, [])), install=self.install,
                                  verify=self.verify, current=lambda n: self.ver.get(n), clock=lambda: 1e9,
@@ -39,13 +39,15 @@ class World:
 def test_ranges_match_pyproject_and_pick_stays_inside():
     assert update.pick(["0.2.6", "0.2.10", "0.2.9", "0.3.0", "0.2.11rc1"], (0, 2, 6), (0, 3)) == ("0.2.10", "0.3.0")
     toml = (pathlib.Path(__file__).parent.parent / "pyproject.toml").read_text()
-    assert '"bytx[ws]>=0.2.6,<0.3"' in toml and update.RANGES["bytx"] == ((0, 2, 6), (0, 3))
+    assert update.RANGES["bytx"] == ((0, 2, 11), (0, 3))
+    # пин релиза — точная версия внутри диапазона самообновления
+    assert '"bytx[ws]==0.2.12"' in toml and (0, 2, 11) <= (0, 2, 12) < (0, 3)
     assert f'name = "{DIST}"' in toml
 
 
 def test_bytx_first_then_the_panel_each_with_a_restart(tmp_path):
     w = World(tmp_path)
-    assert w.up.run(CALM) == "restart" and w.calls == ["bytx==0.2.9"]
+    assert w.up.run(CALM) == "restart" and w.calls == ["bytx==0.2.11"]
     update.updating = False                       # a fresh process after the restart
     assert w.up.run(CALM) == "restart" and w.calls[-1] == f"{DIST}==0.1.2"
     update.updating = False
@@ -61,8 +63,8 @@ def test_source_checkout_never_updates_itself(tmp_path):
 
 def test_failure_rolls_back_and_waits_a_day(tmp_path):
     w = World(tmp_path)
-    w.broken.add("bytx==0.2.9")
-    assert w.up.run(CALM) is None and w.calls == ["bytx==0.2.9", "bytx==0.2.6"] and w.ver["bytx"] == "0.2.6"
+    w.broken.add("bytx==0.2.11")
+    assert w.up.run(CALM) is None and w.calls == ["bytx==0.2.11", "bytx==0.2.6"] and w.ver["bytx"] == "0.2.6"
     assert w.events[-2:] == ["failed", "rolled_back"] and update.updating is False
     # the same bytx is not retried today; the panel update is not held back by it
     assert w.up.run(CALM) == "restart" and w.calls[-1] == f"{DIST}==0.1.2"
@@ -71,7 +73,7 @@ def test_failure_rolls_back_and_waits_a_day(tmp_path):
 
 def test_lost_attribution_is_rolled_back(tmp_path):
     w = World(tmp_path)
-    w.up.verify = lambda n, v: {**SOURCES, **({"BYBIT_BROKER_ID": "none"} if v == "0.2.9" else {})}
+    w.up.verify = lambda n, v: {**SOURCES, **({"BYBIT_BROKER_ID": "none"} if v == "0.2.11" else {})}
     assert w.up.run(CALM) is None and w.ver["bytx"] == "0.2.6"
 
 

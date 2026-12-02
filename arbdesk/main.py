@@ -2,122 +2,65 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import alerts, research, settings, trade, vault
-from . import views as view
-from . import arb_exec, depth, diary, integrity, transfers, update
+from . import alerts, hub, jsonx, research, settings, trade, vault
+from . import arb_exec, diary, integrity, pro, rebate, transfers, update
+
+libs, webhook, taxexport = pro("libs"), pro("webhook"), pro("taxexport")  # Pro: в публичной сборке их нет
 from . import __version__
 from . import auth
 from .guard import Gate, local_host
-from .market import (
-    adapter_status,
-    book_feed,
-    close_clients,
-    open_clients,
-    load_ohlc,
-    poll_funding,
-    start_pollers,
-    sync_live,
-    live_info,
-    sync_watch,
-)
-from .spreads import build_cross, build_funding, coin_venues
-from .telegram import poll_bot, send as tg_send
+from .market import adapter_status, live_info
+from .spreads import build_cross, build_funding
 
 WEB = Path(__file__).resolve().parent / "web"  # собранный интерфейс (npm run build:web)
 
-clients: set[WebSocket] = set()
-wanted_books: dict[WebSocket, list[dict]] = {}
-views: dict[WebSocket, dict] = {}
-_coin_legs: dict[tuple[str, str, str], float] = {}
-_tasks: list[asyncio.Task] = []
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global _updater
-    settings.load()
-    vault.load()
+    hub.load()
     if vault.restore(update.take_handoff()):  # перезапуск после обновления: ключи остались открытыми
         trade.kick()
     _updater = update.Updater(settings.DATA_DIR, mode=settings.get()["autoUpdate"])
-    asyncio.create_task(asyncio.to_thread(integrity.clean))  # заранее, чтобы первый ордер не ждал
-    open_clients()
-    start_pollers()
-    _tasks.extend(asyncio.create_task(_supervise(fn)) for fn in (
-        _tick_loop, _funding_loop, _research_loop, _tg_loop, _book_loop, _feed_loop, _transfer_loop, _update_loop,
-    ))
+    hub.start(extra=(_update_loop,))
     yield
-    for t in _tasks:
-        t.cancel()
-    await trade.shutdown()
-    await close_clients()
+    await hub.stop()
 
 
 app = FastAPI(title="BYTtrade Arb Terminal", lifespan=lifespan)
 # CORS не нужен: UI отдаётся с того же адреса. Чужие Origin и Host — 403.
 app.add_middleware(Gate)
+if webhook:
+    app.include_router(webhook.router)  # POST /api/hook/<id> (G5): Gate пускает без входа только этот путь; до SPA /{path:path}
 
 
-async def broadcast(obj: dict) -> None:
-    raw = json.dumps(obj, default=float)
-    await _send_each(lambda _ws: raw)
+class _HideLinkToken(logging.Filter):
+    """Лог доступа uvicorn: одноразовая ссылка входа — без токена (args: адрес, метод, путь, HTTP, код)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        a = record.args
+        if isinstance(a, tuple) and len(a) > 2 and isinstance(a[2], str) and "token=" in a[2]:
+            record.args = (*a[:2], a[2].split("?", 1)[0] + "?token=***", *a[3:])
+        return True
 
 
-async def _send_each(make) -> None:
-    """make(ws) -> текст для этого клиента (у каждого свой поиск)."""
-    dead = []
-    for ws in list(clients):
-        try:
-            raw = make(ws)
-            # Медленный или зависший клиент не должен останавливать котировки для всех.
-            await asyncio.wait_for(ws.send_text(raw), 3)
-        except Exception:
-            dead.append(ws)
-    for ws in dead:
-        clients.discard(ws)
-        wanted_books.pop(ws, None)
-        views.pop(ws, None)
-
-
-async def send_spreads(rows: list[dict]) -> None:
-    cache: dict[str, str] = {}
-
-    def make(ws):
-        v = views.get(ws, view.EMPTY)
-        key = json.dumps(v, sort_keys=True)
-        if key not in cache:
-            mine, total = view.spreads(rows, v)
-            cache[key] = json.dumps({"type": "spreads", "rows": mine, "total": total}, default=float)
-        return cache[key]
-
-    await _send_each(make)
-
-
-async def send_funding(rows: list[dict]) -> None:
-    cache: dict[str, str] = {}
-
-    def make(ws):
-        v = views.get(ws, view.EMPTY)
-        key = json.dumps(v, sort_keys=True)
-        if key not in cache:
-            cache[key] = json.dumps({"type": "funding", "rows": view.funding(rows, v)}, default=float)
-        return cache[key]
-
-    await _send_each(make)
+logging.getLogger("uvicorn.access").addFilter(_HideLinkToken())
 
 
 @app.get("/api/health")
 async def health():
     return {"ok": True, "product": "BYTtrade Arb Terminal", "quotes": adapter_status(), "research": research.info(),
-            "loops": {k: v for k, v in _loops.items()}, "live": live_info(),
+            "loops": {k: v for k, v in hub.loops.items()}, "live": live_info(),
             "transfers": transfers.info()}
 
 
@@ -147,7 +90,8 @@ async def _update_loop():
 async def get_update():
     st = _updater.status() if _updater else {}
     return {**st, "mode": settings.get()["autoUpdate"], "version": __version__, "canRestart": update.can_restart(), "updating": update.updating,
-            "blocked": integrity.blocked, "wait": update.safe_window()}
+            "blocked": integrity.blocked, "wait": update.safe_window(),
+            "libs": libs.versions(settings.DATA_DIR) if libs else []}  # Н-14: встроенные библиотеки и слой — как в меню окна
 
 
 @app.post("/api/update")
@@ -177,14 +121,27 @@ async def auth_status(req: Request):
     acc = auth.account()
     user = auth.session_user(req.cookies.get(auth.COOKIE))
     local = not auth.public and local_host(req.headers.get("host", ""))
-    return {"account": bool(acc), "user": user, "authed": bool(user) or (not acc and local),
-            "public": auth.public, "setup": not acc and (local or auth.public), "needToken": auth.public and not acc}
+    access = local and auth.access_ok(req.cookies.get(auth.ACCESS_COOKIE))
+    return {"account": bool(acc), "user": user, "authed": bool(user) or (not acc and access),
+            "public": auth.public, "setup": not acc and (access or auth.public), "needToken": auth.public and not acc,
+            "needLink": not acc and local and not access}
+
+
+@app.get("/api/auth/link")
+async def auth_link(req: Request, token: str = ""):
+    """Одноразовая ссылка входа → cookie доступа и сразу чистый адрес без токена."""
+    resp = RedirectResponse("/", status_code=303)
+    if auth.redeem_link(token):
+        resp.set_cookie(auth.ACCESS_COOKIE, auth.make_access(), max_age=auth.ACCESS_TTL, httponly=True,
+                        samesite="strict", secure=_secure(req), path="/")
+    return resp
 
 
 @app.post("/api/auth/setup")
 async def auth_setup(req: Request):
     body = await req.json()
-    if not auth.setup_allowed(body.get("token"), local_host(req.headers.get("host", ""))):
+    local = local_host(req.headers.get("host", "")) and auth.access_ok(req.cookies.get(auth.ACCESS_COOKIE))
+    if not auth.setup_allowed(body.get("token"), local):
         raise HTTPException(403, "учётная запись уже есть или ссылка устарела — возьмите новую в терминале сервера")
     if body.get("password") != body.get("password2"):
         raise HTTPException(400, "пароли не совпадают")
@@ -222,60 +179,64 @@ async def get_settings():
 
 @app.post("/api/settings")
 async def post_settings(req: Request):
-    settings.save(await req.json())
+    patch = await req.json()
+    if err := settings.bot_limit_error(patch):
+        raise HTTPException(400, err)
+    settings.save(patch)
     return settings.public()
 
 
 @app.get("/api/keys")
 async def get_keys():
-    return {"rows": vault.public()}
+    return {"rows": hub.key_rows()}
+
+
+@app.get("/api/rebate")
+async def get_rebate():
+    return rebate.snapshot()
 
 
 @app.post("/api/keys")
 async def post_key(req: Request):
-    body = await req.json()
     try:
-        row = vault.add(
-            str(body.get("venue") or ""),
-            str(body.get("apiKey") or ""),
-            str(body.get("apiSecret") or ""),
-            str(body.get("password") or ""),
-            str(body.get("vaultSecret") or ""),
-            bool(body.get("demo", True)),
-        )
+        row, rows = await hub.add_key(await req.json())
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    try:
-        rows = await vault.refresh()
-    except Exception:
-        rows = vault.public()
-    trade.kick()
     return {"row": row, "rows": rows}
+
+
+@app.post("/api/keys/paper")
+async def post_paper(req: Request):
+    body = await req.json()
+    try:
+        return {"rows": hub.paper_open(body.get("venue"), body.get("balance"))}  # без Pro — ValueError → 400
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.post("/api/keys/unlock")
 async def unlock_keys(req: Request):
     body = await req.json()
     try:
-        vault.unlock(str(body.get("vaultSecret") or ""))
-    except Exception as exc:
-        raise HTTPException(400, "секрет не подошёл") from exc
-    rows = await vault.refresh()
-    trade.kick()
+        rows = await hub.unlock_keys(str(body.get("vaultSecret") or ""))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return {"rows": rows}
 
 
 @app.delete("/api/keys/{key_id}")
 async def delete_key(key_id: str):
-    vault.remove(key_id)
-    trade.kick()
-    return {"rows": vault.public()}
+    return {"rows": hub.delete_key(key_id)}
+
+
+@app.post("/api/telegram/link")
+async def telegram_link():
+    return hub.telegram_link()
 
 
 @app.post("/api/telegram/test")
 async def telegram_test():
-    err = await tg_send("BYTtrade Arb Terminal: тест уведомления")
-    return {"ok": not err, "error": err}
+    return await hub.telegram_test()
 
 
 @app.get("/api/candles")
@@ -288,11 +249,10 @@ async def candles(
     since: int = 0,
     until: int = 0,
 ):
-    if kind not in ("perp", "spot") or tf not in ("1m", "5m", "15m", "1h", "4h", "1d"):
-        raise HTTPException(400, "bad candles request")
-    rows = await load_ohlc(
-        venue, symbol, kind, tf, max(30, min(limit, 1000)), since or None, until or None,
-    )
+    try:
+        rows = await hub.candles(venue, symbol, kind, tf, limit, until, since)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return {"candles": rows}
 
 
@@ -311,11 +271,7 @@ async def spreads(search: str = "", kind: str = "", limit: int = 250):
 async def coin(base: str, quote: str = "USDT", kind: str = "perp"):
     if kind not in ("perp", "spot"):
         raise HTTPException(400, "bad kind")
-    rows = coin_venues(base.upper(), quote.upper(), kind)
-    now = __import__("time").time()
-    for r in rows:  # открытая монета — её цены на всех биржах тоже по WS
-        _coin_legs[(r["venue"], kind, r["symbol"])] = now
-    return {"rows": rows, "maxAgeSec": settings.get()["maxQuoteAgeSec"]}
+    return {"rows": hub.coin(base, quote, kind), "maxAgeSec": settings.get()["maxQuoteAgeSec"]}
 
 
 @app.get("/api/funding")
@@ -338,43 +294,8 @@ async def get_journal():
     return {"rows": arb_exec.public_rows()}
 
 
-UPDATING = "идёт обновление панели, ордера на минуту приостановлены — повторите после перезапуска"
-
-
-async def _trade(socket: WebSocket, msg: dict) -> None:
-    if update.updating:
-        await socket.send_text(json.dumps({"type": "order_ack", "ok": False, "text": UPDATING}))
-        return
-    async with update.activity():
-        await trade.handle(socket, msg)
-
-
-async def _pair(socket: WebSocket, msg: dict) -> None:
-    fn = {"pair_open": arb_exec.open_pair, "pair_fix": arb_exec.fix_pair, "pair_close": arb_exec.close_pair,
-          "pair_dismiss": arb_exec.dismiss_pair}[msg["type"]]
-    try:
-        if update.updating:
-            ok, text = False, UPDATING
-        else:
-            async with update.activity():
-                ok, text = await fn(msg)
-    except Exception as exc:  # деньги: любую ошибку показываем, а не теряем в логе
-        ok, text = False, str(exc).split("\n")[0][:180]
-    try:
-        await socket.send_text(json.dumps({"type": "order_ack", "ok": ok, "text": text}))
-    except Exception:
-        pass
-
-
 def _diary_filter(req: Request) -> dict:
-    q = req.query_params
-    f = {k: q.get(k, "")[:32] for k in ("strategy", "venue", "market", "base")}
-    for k in ("from", "to"):
-        try:
-            f[k] = int(q.get(k) or 0) or None
-        except ValueError:
-            f[k] = None
-    return f
+    return diary.parse_filter(dict(req.query_params))
 
 
 @app.get("/api/diary")
@@ -411,6 +332,26 @@ async def export_trades(req: Request):
                     headers={"Content-Disposition": 'attachment; filename="arbdesk-trades.csv"'})
 
 
+async def export_koinly(req: Request):
+    rows = diary.select(diary.all_trades(), _diary_filter(req))
+    return Response(taxexport.koinly_csv(rows), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="arbdesk-koinly.csv"'})
+
+
+def export_ndfl(req: Request):  # не async: курсы ЦБ запрашиваются синхронно, FastAPI унесёт в поток
+    rows = diary.select(diary.all_trades(), _diary_filter(req))
+    rate = taxexport.cbr_rate if req.query_params.get("rub") == "1" else None
+    return Response(taxexport.ndfl_csv(rows, rate, usdt_usd=req.query_params.get("usdt_usd") == "1",
+                                      fees_apart=req.query_params.get("fees_apart") != "0"),
+                    media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="arbdesk-3ndfl.csv"'})
+
+
+if taxexport:  # Koinly и 3-НДФЛ — Pro
+    app.get("/api/diary/koinly.csv")(export_koinly)
+    app.get("/api/diary/ndfl.csv")(export_ndfl)
+
+
 @app.get("/api/alerts")
 async def get_alerts():
     return {"rows": alerts.log()}
@@ -424,38 +365,20 @@ async def get_status():
 @app.websocket("/ws")
 async def ws(socket: WebSocket):
     await socket.accept()
-    clients.add(socket)
-    wanted_books[socket] = []
-    await socket.send_text(json.dumps({"type": "hello", "settings": settings.public(), "alerts": alerts.log()}, default=float))
-    await socket.send_text(json.dumps({"type": "spreads", "rows": build_cross()[:250]}, default=float))
-    await socket.send_text(json.dumps({"type": "pairs", "rows": research.rows(), "research": research.info()}, default=float))
-    await socket.send_text(json.dumps({"type": "funding", "rows": build_funding()[:200]}, default=float))
-    await socket.send_text(json.dumps({"type": "journal", "rows": arb_exec.public_rows()}, default=float))
-    for msg in trade.snapshot():
-        await socket.send_text(json.dumps(msg, default=float))
-    off = alerts.on_alert(lambda a: asyncio.create_task(socket.send_text(json.dumps({"type": "alert", "alert": a}, default=float))))
+
+    async def send(obj: dict) -> None:
+        await socket.send_text(jsonx.dumps(obj))
+
+    client = hub.subscribe(send)
     try:
+        for msg in hub.snapshot():
+            await send(msg)
         while True:
-            raw = await socket.receive_text()
-            msg = json.loads(raw)
-            if msg.get("type") == "books":
-                wanted_books[socket] = (msg.get("books") or [])[:4]
-            elif msg.get("type") == "view":
-                v = views[socket] = view.parse(msg)
-                mine, total = view.spreads(build_cross(), v)
-                await socket.send_text(json.dumps({"type": "spreads", "rows": mine, "total": total}, default=float))
-                await socket.send_text(json.dumps({"type": "funding", "rows": view.funding(build_funding(), v)}, default=float))
-            elif msg.get("type") in ("place", "amend", "cancel", "close", "tpsl"):
-                asyncio.create_task(_trade(socket, msg))
-            elif msg.get("type") in ("pair_open", "pair_fix", "pair_close", "pair_dismiss"):
-                asyncio.create_task(_pair(socket, msg))
+            await hub.command(client, json.loads(await socket.receive_text()))
     except WebSocketDisconnect:
         pass
     finally:
-        off()
-        clients.discard(socket)
-        wanted_books.pop(socket, None)
-        views.pop(socket, None)
+        hub.unsubscribe(client)
 
 
 if WEB.exists():
@@ -471,117 +394,7 @@ if WEB.exists():
     async def spa(path: str):
         if path.startswith("api") or path == "ws":
             return JSONResponse({"error": "not found"}, status_code=404)
-        file = WEB / path
-        if file.is_file():
+        file = (WEB / path).resolve()
+        if file.is_relative_to(WEB.resolve()) and file.is_file():  # F-01: только файлы собранного веба — не //etc/hosts и не ../DATA_DIR
             return FileResponse(file)
         return FileResponse(WEB / "index.html")
-
-
-_loops: dict[str, dict] = {}
-
-
-async def _supervise(fn) -> None:
-    """Цикл не должен умирать молча: CancelledError из ccxt/aiohttp — не повод остановить котировки."""
-    name = fn.__name__.strip("_")
-    while True:
-        try:
-            await fn()
-        except asyncio.CancelledError as e:
-            if asyncio.current_task().cancelling():
-                raise
-            _loops.setdefault(name, {})["restarts"] = _loops.get(name, {}).get("restarts", 0) + 1
-            _loops[name]["lastError"] = f"CancelledError {e}"[:200]
-            print("loop", name, "cancelled from inside, restart")
-        except Exception as e:
-            _loops.setdefault(name, {})["restarts"] = _loops.get(name, {}).get("restarts", 0) + 1
-            _loops[name]["lastError"] = repr(e)[:200]
-            print("loop", name, repr(e))
-        await asyncio.sleep(1)
-
-
-def _beat(name: str) -> None:
-    _loops.setdefault(name, {})["beat"] = int(__import__("time").time())
-
-
-async def _tick_loop():
-    n = 0
-    while True:
-        try:
-            rows = build_cross()
-            if n % 5 == 0:  # раз в ~2 с: стаканы верхних строк для спреда на объём
-                depth.refresh(rows)
-            depth.annotate(rows)
-            transfers.annotate(rows)
-            if n % 25 == 0:  # раз в ~10 с: WS-цены для верхних строк и открытых стаканов
-                legs = [(b["venue"], b.get("kind") or "perp", b["symbol"])
-                        for books in wanted_books.values() for b in books if b.get("venue") and b.get("symbol")]
-                fresh = __import__("time").time() - 15
-                for leg, at in list(_coin_legs.items()):
-                    if at < fresh:
-                        _coin_legs.pop(leg)
-                legs += list(_coin_legs)
-                for r in rows[:60]:
-                    legs += [(r["buyVenue"], r["kind"], r["buySymbol"]), (r["sellVenue"], r["kind"], r["sellSymbol"])]
-                sync_live(list(dict.fromkeys(legs)))
-            n += 1
-            alerts.check_spreads(rows)
-            await send_spreads(rows)
-            _beat("tick_loop")
-        except Exception as e:
-            print("tickers", e)
-        await asyncio.sleep(0.4)
-
-
-async def _funding_loop():
-    while True:
-        try:
-            await poll_funding()
-            rows = build_funding()
-            alerts.check_funding(rows)
-            await send_funding(rows)
-        except Exception as e:
-            print("funding", e)
-        await asyncio.sleep(30)
-
-
-async def _transfer_loop():
-    await asyncio.sleep(20)  # сначала котировки
-    while True:
-        await transfers.poll()
-        await asyncio.sleep(60)
-
-
-async def _research_loop():
-    await asyncio.sleep(12)
-    while True:
-        try:
-            await research.run()
-            await broadcast({"type": "pairs", "rows": research.rows(), "research": research.info()})
-        except Exception as e:
-            print("research", e)
-        await asyncio.sleep(30 * 60)
-
-
-async def _tg_loop():
-    while True:
-        try:
-            await poll_bot()
-        except Exception:
-            pass
-        await asyncio.sleep(2.5)
-
-
-async def _book_loop():
-    while True:
-        seen: dict[str, dict] = {}
-        for books in wanted_books.values():
-            for b in books:
-                seen[f"{b.get('venue')}|{b.get('kind')}|{b.get('symbol')}"] = b
-        sync_watch(list(seen.values()))
-        await asyncio.sleep(0.4)
-
-
-async def _feed_loop():
-    while True:
-        msg = await book_feed().get()
-        await broadcast(msg)

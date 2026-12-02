@@ -1,6 +1,8 @@
 """Команда `arbdesk` (или `python -m arbdesk`).
 
-  arbdesk                  панель на http://127.0.0.1:8780, браузер откроется сам
+  arbdesk                  панель на http://127.0.0.1:8780, браузер откроется сам по одноразовой ссылке входа
+                           (она же — в выводе и в DATA_DIR/login-link.txt)
+  arbdesk --login-link     новая одноразовая ссылка входа (сервер может уже работать)
   arbdesk --public         доступ извне: все адреса, HTTPS (свой сертификат), вход по логину и паролю;
                            ссылка для создания учётной записи печатается здесь
   arbdesk --public --http  то же за своим HTTPS-прокси (nginx, Caddy, Cloudflare Tunnel)
@@ -81,6 +83,18 @@ def reset_password() -> None:
     print(f"Done: login '{user}' has a new password. Every device is signed out. No restart needed.")
 
 
+def login_link(base: str) -> str:
+    """Новая одноразовая ссылка входа: и в DATA_DIR/login-link.txt (0600). Работающий сервер её примет (access.json)."""
+    from . import auth, settings
+    url = f"{base}/api/auth/link?token={auth.new_link_token()}"
+    f = settings.DATA_DIR / "login-link.txt"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.unlink(missing_ok=True)
+    with os.fdopen(os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as fh:
+        fh.write(url + "\n")
+    return url
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="arbdesk", description="ArbDesk: crypto arbitrage terminal & trading journal")
     p.add_argument("command", nargs="?", choices=["run", "reset-password"], default="run")
@@ -91,9 +105,13 @@ def main() -> None:
     p.add_argument("--host", default=os.environ.get("HOST"))
     p.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8780")))
     p.add_argument("--no-browser", action="store_true", help="не открывать браузер")
+    p.add_argument("--login-link", action="store_true", help="новая одноразовая ссылка входа в панель")
     a = p.parse_args()
     if a.command == "reset-password":
         reset_password()
+        return
+    if a.login_link:
+        print(f"ArbDesk: one-time sign-in link (keep it private, valid 24 h):\n  {login_link(f'http://127.0.0.1:{a.port}')}")
         return
 
     import uvicorn
@@ -121,10 +139,13 @@ def main() -> None:
                   f"  {where}/#setup={auth.new_setup_token()}\n", flush=True)
         else:
             print("  Sign in with your login and password. Forgot it: arbdesk reset-password\n", flush=True)
-    elif not a.no_browser and sys.stdout.isatty() and not Path("/.dockerenv").exists() \
-            and os.environ.get(update.HANDOFF_ENV) is None and not os.environ.get("ARBDESK_RESTARTED"):
-        threading.Timer(1.5, webbrowser.open, (url,)).start()
-        print(f"ArbDesk: {url}", flush=True)
+    elif os.environ.get(update.HANDOFF_ENV) is None and not os.environ.get("ARBDESK_RESTARTED"):
+        # перезапуск после обновления — без новой ссылки: cookie браузера действует дальше
+        link = login_link(url)
+        print(f"ArbDesk: {url}\n  One-time sign-in link (keep it private, valid 24 h; new one: arbdesk --login-link):"
+              f"\n  {link}", flush=True)
+        if not a.no_browser and sys.stdout.isatty() and not Path("/.dockerenv").exists():
+            threading.Timer(1.5, webbrowser.open, (link,)).start()
 
     server = uvicorn.Server(uvicorn.Config("arbdesk.main:app", host=host, port=a.port, **tls))
     update.server = server

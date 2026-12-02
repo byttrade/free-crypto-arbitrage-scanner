@@ -1,14 +1,28 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import { MiniCharts, SpreadChart } from "./Chart";
-import { Book, PnlText, Tape, Venue, price, type LegPick } from "./Dom";
-import { srvText, useI18n } from "./i18n";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { SpreadChart } from "./Chart";
+import { Venue, price } from "./Dom";
+import { srvText, useI18n, type Msg } from "./i18n";
+import { PanicButton } from "./Panic";
+import { TipHost } from "./Tip";
+import { bigUsd, setBig } from "./preview";
+import { MarketWatch, addToWatch } from "./MarketWatch";
+import { Palette, hit, openCoin, openPalette, type Command } from "./Palette";
 import { Diary } from "./Diary";
 import { Updates } from "./Updates";
 import { Logout } from "./Auth";
+import { emit, setSocket } from "./bus";
 import { Keys, type KeyRow } from "./Keys";
+import { PortfolioPage } from "./Portfolio";
 import { Tabs } from "./Tabs";
 import { Scalp, type ChartTarget } from "./Scalp";
-import { HelpMenu, Tour, tourSeen } from "./Help";
+import { ScalpPage } from "./scalp/ScalpPage";
+import { ScalpButton } from "./scalp/ScalpButton";
+import { openScalp, scalpUrl } from "./scalp/open";
+import { useSc } from "./scalp/text";
+import { HelpMenu, QuickStart, Tour, tourSeen } from "./Help";
+import { useWs } from "./bus";
+import { ConfirmHost, ask, choose, orderCard, type Card } from "./Confirm";
+import { LegBooks, type Leg } from "./LegBooks";
 import type {
   AlertEvent,
   CrossSpread,
@@ -22,15 +36,29 @@ import type {
 } from "./types";
 import { VENUE_LABEL, type LiveOrder, type LivePos } from "./types";
 
-type Tab = "cross" | "pairs" | "funding" | "chart" | "alerts" | "journal" | "diary";
+import { TAB_IDS, TAB_SEP, notifyMsg, scanMsg, tabKey, type Tab } from "./tabIds";
+import { priceGrp, px10 } from "./ladder";
+// Pro-части веба: в публичной сборке их файлов нет — glob пуст, вкладки и команды скрыты (tools/export_public.py)
+const PRO = import.meta.glob<Record<string, React.ComponentType<any>>>(
+  ["./Bots.tsx", "./Tester.tsx", "./FundArb.tsx", "./Hooks.tsx", "./scalp/Screener.tsx"], { eager: true });
+const { Bots } = PRO["./Bots.tsx"] ?? {};
+const { Tester } = PRO["./Tester.tsx"] ?? {};
+const { FundArb } = PRO["./FundArb.tsx"] ?? {};
+const { Hooks } = PRO["./Hooks.tsx"] ?? {};
+const { Screener } = PRO["./scalp/Screener.tsx"] ?? {};
+const PRO_TAB: Partial<Record<Tab, unknown>> = { bots: Bots, screen: Screener, fundarb: FundArb };
+const TABS = TAB_IDS.filter((id) => !(id in PRO_TAB) || PRO_TAB[id]);
+const TOP_FOLDS = 5; // ступени шапки: [data-fold~="N"] в styles.css
 
-type JLeg = { role: "buy" | "sell"; venue: VenueId; symbol: string; side: string; filled: number; avg: number | null; error: string | null; demo: boolean; keyId: string; exit?: { outside?: boolean } | null };
+type JLeg = { role: "buy" | "sell"; venue: VenueId; symbol: string; side: string; filled: number; avg: number | null; error: string | null; demo: boolean; keyId: string; exit?: { outside?: boolean; unknown?: boolean; checked?: boolean } | null;
+  unknown?: boolean; checked?: boolean; fixes?: { unknown?: boolean; checked?: boolean }[] };
 type JRow = {
   id: string; ts: number; kind: MarketKind; base: string; quote: string; notional: number; status: string;
   legs: JLeg[]; qtyBuy: number; qtySell: number; imbalance: number; entrySpreadPct: number | null; pnl: number | null; fees: number; tolPct: number; outside?: boolean;
 };
 
-type CoinRow = { venue: VenueId; symbol: string; bid: number; ask: number; volumeUsd: number; ageSec: number; ws: boolean; taker: number; odd?: boolean };
+type CoinRow = { venue: VenueId; symbol: string; bid: number; ask: number; volumeUsd: number; ageSec: number; ws: boolean; taker: number; odd?: boolean;
+  maker?: number | null; postOnly?: string | null };
 
 // Связка из любых двух бирж монеты: даже если спред отрицательный и её нет в таблице.
 function legSpread(base: string, quote: string, kind: MarketKind, buy: CoinRow, sell: CoinRow, slip: number): CrossSpread {
@@ -97,25 +125,7 @@ function Seg<T extends string | number>({ label, value, options, onChange }: {
   );
 }
 
-function Pick({ label, value, options, onChange }: {
-  label: string;
-  value: number;
-  options: [number, string][];
-  onChange: (v: number) => void;
-}) {
-  return (
-    <label className="flt-group">
-      <em>{label}</em>
-      <select value={value} onChange={(e) => onChange(Number(e.target.value))}>
-        {options.map(([v, text]) => (
-          <option key={v} value={v}>{text}</option>
-        ))}
-      </select>
-    </label>
-  );
-}
-
-const VOL_OPTS: [number, string][] = [[0, "—"], [1e6, "1M"], [5e6, "5M"], [2e7, "20M"], [1e8, "100M"]];
+const VOL_OPTS: [number, string][] = [[0, "—"], [1e5, "100K"], [1e6, "1M"], [1e7, "10M"]]; // как FilterBar.qml окна
 
 type FilterPatch = Partial<Filters> | ((f: Filters) => Partial<Filters>);
 
@@ -136,17 +146,70 @@ function venueStats(rows: VenueHealth[]): Record<string, VenueStat> {
 }
 
 function FilterBar({ tab, f, set, vstat }: { tab: Tab; f: Filters; set: (patch: FilterPatch) => void; vstat: Record<string, VenueStat> }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  // UX-25: на «Спредах» всё в одну строку; не влезает — котируемая, объём и флажки уходят в «Фильтры ▾».
+  const barRef = useRef<HTMLDivElement>(null);
+  const need = useRef(0);
+  const [compact, setCompact] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const el = barRef.current;
+    if (!el || tab !== "cross") return;
+    // shortcut: полную ширину меряем только в развёрнутом виде; смена набора при свёрнутом (кнопка «Сбросить») не учтётся до разворота
+    const fit = () => {
+      if (!compact) {
+        const kids = [...el.children] as HTMLElement[];
+        need.current = kids.reduce((s, k) => s + k.offsetWidth, 0) + 14 * kids.length + 16;
+      }
+      setCompact(need.current > el.clientWidth);
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [tab, compact, lang]);
+  useEffect(() => {
+    if (!moreOpen) return;
+    const off = (e: MouseEvent) => !moreRef.current?.contains(e.target as Node) && setMoreOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setMoreOpen(false);
+    document.addEventListener("mousedown", off);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("mousedown", off);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [moreOpen]);
   if (tab === "journal" || tab === "diary") return null;
   const any = t("fltAny");
   const all = t("fltAll");
   const venues = Object.keys(VENUE_LABEL) as VenueId[];
   const toggle = (v: VenueId) => set((cur) => ({ venues: cur.venues.includes(v) ? cur.venues.filter((x) => x !== v) : [...cur.venues, v] }));
   const dirty = JSON.stringify(f) !== JSON.stringify(NO_FILTERS);
+  const quoteSeg = <Seg label={t("fltQuote")} value={f.quote} options={[["", all], ["USDT", "USDT"], ["USDC", "USDC"]]} onChange={(quote) => set({ quote })} />;
+  // V-10: все фильтры — сегменты, как в окне
+  const volPick = <Seg label={t("fltMinVol")} value={f.minVol} options={VOL_OPTS.map(([v, s]) => [v, v ? s : any])} onChange={(minVol) => set({ minVol })} />;
+  const agePick = <Seg label={t("fltAge")} value={f.maxAgeMin} options={[[0, any], [15, `15${t("min")}`], [60, `1${t("hour")}`], [360, `6${t("hour")}`]]} onChange={(maxAgeMin) => set({ maxAgeMin })} />;
+  const checks = (
+    <>
+      <label className="flt-group flt-check">
+        <input type="checkbox" checked={f.netPos} onChange={(e) => set({ netPos: e.target.checked })} />
+        {t("fltNet")}
+      </label>
+      <label className="flt-group flt-check">
+        <input type="checkbox" checked={f.hideBlocked} onChange={(e) => set({ hideBlocked: e.target.checked })} />
+        {t("fltBlocked")}
+      </label>
+      <label className="flt-group flt-check">
+        <input type="checkbox" checked={f.watchOnly} onChange={(e) => set({ watchOnly: e.target.checked })} />
+        {t("fltWatch")}
+      </label>
+    </>
+  );
   return (
-    <div className="filters">
-      {tab !== "alerts" && (
-        <span className="flt-group" title={t("fltVenuesHint")}>
+    <div className="filters" ref={barRef}>
+      {tab !== "alerts" && tab !== "pairs" && (
+        <span className="flt-group" data-tip={t("fltVenuesHint")}>
           <em>{t("fltVenues")}</em>
           <span className="flt-venues">
             {venues.map((v) => (
@@ -154,7 +217,7 @@ function FilterBar({ tab, f, set, vstat }: { tab: Tab; f: Filters; set: (patch: 
                 key={v}
                 type="button"
                 className={f.venues.includes(v) ? "on" : ""}
-                title={`${VENUE_LABEL[v]}${vstat[v] ? `\n${vstat[v].text}` : ""}`}
+                data-tip={`${VENUE_LABEL[v]}${vstat[v] ? `\n${srvText(vstat[v].text, lang)}` : ""}`}
                 aria-pressed={f.venues.includes(v)}
                 onClick={() => toggle(v)}
               >
@@ -167,42 +230,42 @@ function FilterBar({ tab, f, set, vstat }: { tab: Tab; f: Filters; set: (patch: 
       )}
       {tab === "cross" && (
         <>
-          <Seg label={t("fltMarket")} value={f.kind} options={[["", all], ["perp", "perp"], ["spot", "spot"]]} onChange={(kind) => set({ kind })} />
-          <Seg label={t("fltQuote")} value={f.quote} options={[["", all], ["USDT", "USDT"], ["USDC", "USDC"]]} onChange={(quote) => set({ quote })} />
-          <Pick label={t("fltMinSpread")} value={f.minSpread} options={[[0, any], [0.1, "0.1%"], [0.3, "0.3%"], [0.5, "0.5%"], [1, "1%"], [2, "2%"]]} onChange={(minSpread) => set({ minSpread })} />
-          <Pick label={t("fltMinVol")} value={f.minVol} options={VOL_OPTS.map(([v, s]) => [v, v ? s : any])} onChange={(minVol) => set({ minVol })} />
-          <Pick label={t("fltAge")} value={f.maxAgeMin} options={[[0, any], [15, `15${t("min")}`], [60, `1${t("hour")}`], [360, `6${t("hour")}`]]} onChange={(maxAgeMin) => set({ maxAgeMin })} />
-          <label className="flt-group flt-check">
-            <input type="checkbox" checked={f.netPos} onChange={(e) => set({ netPos: e.target.checked })} />
-            {t("fltNet")}
-          </label>
-          <label className="flt-group flt-check">
-            <input type="checkbox" checked={f.hideBlocked} onChange={(e) => set({ hideBlocked: e.target.checked })} />
-            {t("fltBlocked")}
-          </label>
-          <label className="flt-group flt-check">
-            <input type="checkbox" checked={f.watchOnly} onChange={(e) => set({ watchOnly: e.target.checked })} />
-            {t("fltWatch")}
-          </label>
+          <Seg label={t("fltMarket")} value={f.kind} options={[["", all], ["perp", t("tFutTag")], ["spot", t("tSpotTag")]]} onChange={(kind) => set({ kind })} />
+          {!compact && quoteSeg}
+          <Seg label={t("fltMinSpread")} value={f.minSpread} options={[[0, any], [0.1, "0.1%"], [0.3, "0.3%"], [0.5, "0.5%"], [1, "1%"]]} onChange={(minSpread) => set({ minSpread })} />
+          {!compact && volPick}
+          {!compact && agePick}
+          {!compact && checks}
+          {compact && (() => {
+            const n = (f.quote ? 1 : 0) + (f.minVol ? 1 : 0) + (f.maxAgeMin ? 1 : 0) + (f.netPos ? 1 : 0) + (f.hideBlocked ? 0 : 1) + (f.watchOnly ? 1 : 0);
+            return (
+              <span className="flt-more" ref={moreRef}>
+                <button type="button" className={moreOpen ? "on" : ""} aria-expanded={moreOpen} onClick={() => setMoreOpen((v) => !v)}>
+                  {t("fltMore")}{n ? ` · ${n}` : ""} ▾
+                </button>
+                {moreOpen && <div className="flt-pop">{quoteSeg}{volPick}{agePick}{checks}</div>}
+              </span>
+            );
+          })()}
         </>
       )}
       {tab === "funding" && (
         <>
           <Seg label={t("fltQuote")} value={f.quote} options={[["", all], ["USDT", "USDT"], ["USDC", "USDC"]]} onChange={(quote) => set({ quote })} />
-          <Pick label={t("fltFund")} value={f.fundMin} options={[[0, any], [0.01, "0.01%"], [0.03, "0.03%"], [0.05, "0.05%"], [0.1, "0.1%"]]} onChange={(fundMin) => set({ fundMin })} />
-          <Seg label={t("fltPeriod")} value={f.fundPeriod} options={[[0, all], [1, "1h"], [4, "4h"], [8, "8h"]]} onChange={(fundPeriod) => set({ fundPeriod })} />
-          <Seg label={t("fltSign")} value={f.fundSign} options={[["", all], ["+", "+"], ["-", "−"]]} onChange={(fundSign) => set({ fundSign })} />
-          <Pick label={t("fltMinVol")} value={f.minVol} options={VOL_OPTS.map(([v, s]) => [v, v ? s : any])} onChange={(minVol) => set({ minVol })} />
+          {volPick}
           <label className="flt-group flt-check">
             <input type="checkbox" checked={f.watchOnly} onChange={(e) => set({ watchOnly: e.target.checked })} />
             {t("fltWatch")}
           </label>
+          <Seg label={t("fltFund")} value={f.fundMin} options={[[0, any], [0.01, "0.01%"], [0.03, "0.03%"], [0.05, "0.05%"], [0.1, "0.1%"]]} onChange={(fundMin) => set({ fundMin })} />
+          <Seg label={t("fltPeriod")} value={f.fundPeriod} options={[[0, all], [1, `1${t("hour")}`], [4, `4${t("hour")}`], [8, `8${t("hour")}`]]} onChange={(fundPeriod) => set({ fundPeriod })} />
+          <Seg label={t("fltSign")} value={f.fundSign} options={[["", all], ["+", "+"], ["-", "−"]]} onChange={(fundSign) => set({ fundSign })} />
         </>
       )}
       {tab === "pairs" && (
         <>
-          <Pick label={t("fltCorr")} value={f.pairCorr} options={[[0, any], [0.8, "0.80"], [0.85, "0.85"], [0.9, "0.90"], [0.95, "0.95"]]} onChange={(pairCorr) => set({ pairCorr })} />
-          <Pick label={t("fltZ")} value={f.pairZ} options={[[0, any], [1, "1.0"], [1.5, "1.5"], [2, "2.0"], [2.5, "2.5"]]} onChange={(pairZ) => set({ pairZ })} />
+          <Seg label={t("fltCorr")} value={f.pairCorr} options={[[0, any], [0.8, "0.80"], [0.85, "0.85"], [0.9, "0.90"], [0.95, "0.95"]]} onChange={(pairCorr) => set({ pairCorr })} />
+          <Seg label={t("fltZ")} value={f.pairZ} options={[[0, any], [1, "1.0"], [1.5, "1.5"], [2, "2.0"], [2.5, "2.5"]]} onChange={(pairZ) => set({ pairZ })} />
         </>
       )}
       {tab === "alerts" && (
@@ -265,12 +328,6 @@ function Th({ id, sort, onSort, text, children }: {
   );
 }
 
-function freeUsdt(rows: KeyRow[], venue?: string) {
-  const mine = rows.filter((row) => row.venue === venue && !row.locked && row.usdt != null);
-  if (!mine.length) return null;
-  return mine.reduce((sum, row) => sum + (row.usdt || 0), 0);
-}
-
 function keyState(rows: KeyRow[], venue?: string) {
   const mine = rows.filter((row) => row.venue === venue);
   if (!mine.length) return "none";
@@ -317,7 +374,7 @@ export function CloseButtons({ row, busy, onClose }: { row: LivePos; busy: boole
   const { t } = useI18n();
   if (busy) return <button type="button" className="mini sell" disabled>…</button>;
   return (
-    <span className="close-btns" title={t("blotCloseHint")}>
+    <span className="close-btns" data-tip={t("blotCloseHint")}>
       {[0.25, 0.5].map((f) => (
         <button key={f} type="button" className="mini" onClick={() => onClose(row, f)}>{f * 100}%</button>
       ))}
@@ -345,33 +402,6 @@ function beep() {
   }
 }
 
-/** Позиция по открытому стакану: полоса фиксированной высоты, PnL по лучшей встречной цене этого стакана. */
-function BookPos({ rows, book, closing, onClose }: {
-  rows: LivePos[];
-  book: OrderBook | null;
-  closing: Set<string>;
-  onClose: (row: LivePos, fraction?: number) => void;
-}) {
-  const { t } = useI18n();
-  return (
-    <div className="book-pos">
-      {!rows.length && <span className="muted">{t("noPosHere")}</span>}
-      {rows.map((row) => {
-        return (
-          <div className="book-pos-row" key={`${row.keyId}|${row.side}`}>
-            <b className={row.side === "long" ? "pos" : "neg"}>{row.side}</b>
-            <span>{row.size}</span>
-            {row.entry != null && <span className="muted">@ {price(row.entry)}</span>}
-            {(row.tp || row.sl) && <span className="muted">{row.tp ? `TP ${price(row.tp)}` : ""} {row.sl ? `SL ${price(row.sl)}` : ""}</span>}
-            <PnlText row={row} book={book} className="pnl" />
-            <CloseButtons row={row} busy={closing.has(`pos:${row.keyId}|${row.symbol}|${row.side}`)} onClose={onClose} />
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
 /** Сводка выбранной связки: те же цифры, что в ленте, спред — по живому стакану. */
 function SpreadFacts({ row, livePct, map, slip, now }: {
   row: CrossSpread;
@@ -391,50 +421,27 @@ function SpreadFacts({ row, livePct, map, slip, now }: {
   return (
     <div className="spread-facts">
       <span>{t("spread")} <b className={spread > 0 ? "pos" : "neg"}>{spread.toFixed(3)}%</b></span>
-      <span title={t("feesHint", { fees, slip: String(slip) })}>{t("net")} <b className={net > 0 ? "pos" : "neg"}>{net.toFixed(3)}%</b></span>
+      <span data-tip={t("feesHint", { fees, slip: String(slip) })}>{t("net")} <b className={net > 0 ? "pos" : "neg"}>{net.toFixed(3)}%</b></span>
       <span>{t("feesShort")} <b>{fees}%</b></span>
       {perp && (
         <>
-          <span title={t("fundHead")}>{VENUE_LABEL[row.buyVenue]} <b className={fundClass(buy.rate)}>{fundText(buy.rate)}</b> / {periodText(buy.hours, t("hour"))}</span>
-          <span title={t("fundHead")}>{VENUE_LABEL[row.sellVenue]} <b className={fundClass(sell.rate)}>{fundText(sell.rate)}</b> / {periodText(sell.hours, t("hour"))}</span>
-          <span title={t("fund8hHead")}>{t("fund8h")} <b className={fundClass(eight)}>{fundText(eight)}</b></span>
+          {/* FV-11: как сводка CoinPanel.qml — ставка с периодом одним значением, «8ч …» без подписи, выплата и «живёт» — значения */}
+          <span data-tip={t("fundHead")}>{VENUE_LABEL[row.buyVenue]} <b className={fundClass(buy.rate)}>{fundText(buy.rate)} / {periodText(buy.hours, t("hour"))}</b></span>
+          <span data-tip={t("fundHead")}>{VENUE_LABEL[row.sellVenue]} <b className={fundClass(sell.rate)}>{fundText(sell.rate)} / {periodText(sell.hours, t("hour"))}</b></span>
+          <span data-tip={t("fund8hHead")}><b className={fundClass(eight)}>8{t("hour")} {fundText(eight)}</b></span>
         </>
       )}
       {row.fundNextPct != null && row.fundNextAt != null && row.fundNextAt > now && (
-        <span className={fundClass(row.fundNextPct)}>
+        <b className={fundClass(row.fundNextPct)}>
           {t("payIn", { pct: fundText(row.fundNextPct), left: lifeText((row.fundNextAt - now) / 1000, t("min"), t("hour")) })}
-        </span>
+        </b>
       )}
       {row.ageSec != null && (
-        <span className="muted">
+        <b className={row.ageSec > 3600 ? "warn" : "muted"}>
           {t("lives", { age: lifeText(row.ageSec, t("min"), t("hour")) })}
           {row.avgPct != null ? ` · ${t("avg1h", { pct: `${row.avgPct.toFixed(2)}%` })}` : ""}
-        </span>
+        </b>
       )}
-    </div>
-  );
-}
-
-function OrderEdit({
-  row, onAmend, onCancel,
-}: {
-  row: LiveOrder;
-  onAmend: (row: LiveOrder, price: number) => void;
-  onCancel: (row: LiveOrder) => void;
-}) {
-  const { t } = useI18n();
-  const [price, setPrice] = useState(row.price == null ? "" : String(row.price));
-  useEffect(() => setPrice(row.price == null ? "" : String(row.price)), [row.price]);
-  return (
-    <div className="blot-row">
-      <b>{row.demo ? "demo" : "live"}</b>
-      <span>{row.symbol}</span>
-      <span className={row.side === "buy" ? "pos" : "neg"}>{row.side}</span>
-      <input value={price} onChange={(e) => setPrice(e.target.value)} onKeyDown={(e) => {
-        if (e.key === "Enter") onAmend(row, Number(price));
-      }} />
-      <button type="button" className="mini buy" onClick={() => onAmend(row, Number(price))}>{t("blotOk")}</button>
-      <button type="button" className="mini sell" onClick={() => onCancel(row)}>{t("blotCancel")}</button>
     </div>
   );
 }
@@ -461,33 +468,11 @@ function FundLine({
 }) {
   const leg = legFund(map, venue, base, quote, rate, hours);
   return (
-    <div className="fund-line" title={title}>
+    <div className="fund-line" data-tip={title}>
       <span className={fundClass(leg.rate)}>{fundText(leg.rate)}</span>
       <span>{periodText(leg.hours, hour)}</span>
     </div>
   );
-}
-
-// Спред на объём по живым стаканам: купить на usd, продать то же число монет. null — стакана не хватает.
-function bookExecPct(asks: { price: number; size: number }[], bids: { price: number; size: number }[], usd: number) {
-  let left = usd;
-  let qty = 0;
-  for (const l of asks) {
-    const take = Math.min(left, l.price * l.size);
-    qty += take / l.price;
-    left -= take;
-    if (left <= 1e-9) break;
-  }
-  if (left > 1e-9 || qty <= 0) return null;
-  let rest = qty;
-  let got = 0;
-  for (const l of bids) {
-    const take = Math.min(rest, l.size);
-    got += take * l.price;
-    rest -= take;
-    if (rest <= 1e-12) break;
-  }
-  return rest > 1e-12 ? null : ((got - usd) / usd) * 100;
 }
 
 function lifeText(sec: number, min: string, hour: string) {
@@ -515,6 +500,30 @@ function money(n: number) {
   return n.toFixed(0);
 }
 
+const JST_KEY = { open: "stOpen", partial: "stPartial", closed: "stClosed", failed: "stFailed", closing: "stClosing" } as const;
+const jTime = (ts: number, lang: string) =>
+  new Date(ts).toLocaleString(lang === "ru" ? "ru-RU" : "en-GB", { hour12: false, day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+
+const ALERT_SIGN: Record<string, string> = { threshold: "↔", velocity: "⤴", funding: "%", watch: "★" };
+
+// UX-27: одинаковые алерты одной монеты за минуту — одна строка «×N» (самая свежая; rows — новые сверху). Как fmt.group_alerts окна.
+function groupAlerts(rows: AlertEvent[], windowMs = 60_000) {
+  const out: { a: AlertEvent; n: number }[] = [];
+  const head = new Map<string, { a: AlertEvent; n: number }>();
+  for (const a of rows) {
+    const key = a.base ? `${a.kind}|${a.market}|${a.base}` : `${a.kind}||${a.title}`;
+    const h = head.get(key);
+    if (h && h.a.ts - (a.ts || 0) <= windowMs) {
+      h.n += 1;
+      continue;
+    }
+    const g = { a, n: 1 };
+    head.set(key, g);
+    out.push(g);
+  }
+  return out;
+}
+
 function researchText(status: string, t: ReturnType<typeof useI18n>["t"]) {
   if (!status || status === "idle") return t("waiting");
   if (status === "грузим свечи") return t("loadingCandles");
@@ -526,9 +535,54 @@ function researchText(status: string, t: ReturnType<typeof useI18n>["t"]) {
 }
 
 export function App() {
-  const { lang, setLang, t } = useI18n();
+  if (location.pathname === "/scalp") return <ScalpPage />; // SC-WEB: форма «Скальпинг» своим окном; путь не меняется за жизнь страницы
+  return <Main />;
+}
+
+function Main() {
+  const { lang, t } = useI18n();
+  const sc = useSc();
+  // UX-28: строка статуса на «Роботах» — сколько роботов и сколько работает (снимок ядра bots; спрашивает Bots.tsx)
+  const [bots, setBots] = useState<{ n: number; m: number } | null>(null);
+  useWs("bots", (m: { runs?: { status: string }[]; dg?: { status: string }[] }) => {
+    const rows = [...(m.runs || []), ...(m.dg || [])];
+    setBots({ n: rows.length, m: rows.filter((r) => ["running", "starting", "waiting_key"].includes(r.status)).length });
+  });
   const [tab, setTab] = useState<Tab>("cross");
-  const [showTour, setShowTour] = useState<string | null>(() => (tourSeen() ? null : ""));
+  const [showTour, setShowTour] = useState<string | null>(null);
+  // UX-23: первый запуск — быстрый старт из трёх шагов, полный тур — ссылкой в нём и в меню «☰»
+  const [quick, setQuick] = useState(() => !tourSeen());
+  const [keysAsk, setKeysAsk] = useState(0);
+  const [liveOne, setLiveOne] = useState(false);
+  // V-01: шапка сворачивается ступенями по своей фактической ширине (как TopBar.qml), а не по ширине окна:
+  // пока содержимое шире шапки — следующая ступень (data-fold, правила в styles.css).
+  const topRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const el = topRef.current;
+    if (!el) return;
+    // как TopBar.qml: уже 1600 — компактно (подписи фишек «котировки» и «Telegram» уходят, вкладки плотнее);
+    // дальше по нехватке места (FV-03): поиск сужается сам, лупа, текст рефбэка, логотип, плашка рефбэка (ступени 2…5)
+    const fit = () => {
+      const over = () => el.scrollWidth > el.clientWidth;
+      const fold = () => {
+        let n = 1;
+        el.dataset.fold = "";
+        while (over() && n < TOP_FOLDS) el.dataset.fold = Array.from({ length: ++n - 1 }, (_, i) => i + 2).join(" ");
+      };
+      el.dataset.compact = el.clientWidth < 1600 ? "1" : "";
+      fold();
+      if (over() && !el.dataset.compact) {
+        el.dataset.compact = "1";
+        fold();
+      }
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    // фишки и подписи меняют ширину (ключи, «Паника», язык, рефбэк, статус) — следим за каждым элементом шапки
+    el.querySelectorAll(":scope > *, .tools > *, .tray").forEach((x) => ro.observe(x));
+    return () => ro.disconnect();
+  }, []);
   const [chartTarget, setChartTarget] = useState<ChartTarget>(() => {
     try {
       return { venue: "binance", symbol: "BTC/USDT:USDT", kind: "perp", base: "BTC", ...JSON.parse(localStorage.getItem("arb.target") || "{}") };
@@ -545,6 +599,22 @@ export function App() {
     }
     setTab("chart");
   }, []);
+  // обзор рынка и палитра команд (клавиши настраиваются, хранятся в браузере)
+  const [mw, setMw] = useState<null | "list" | "spec">(null);
+  // Р2: группы «Спреды, Пары, Фандинг, Алерты │ Графики, Торговля, Связки, Портфель │ Дневник, Роботы»; Alt+1…0 — слева направо
+  const [tester, setTester] = useState(false);
+  const commands: Command[] = [
+    ...TABS.map((id, i) => ({ id: `tab:${id}`, title: t(id === "portfolio" ? "pwCmdTab" : (`cmdTab_${id}` as Msg)), key: tabKey(i), run: () => setTab(id) })),
+    { id: "drop:mwDrop", title: t("cmdWatch"), key: "Ctrl+Shift+M", run: () => { setTab("chart"); setMw((v) => (v ? null : "list")); } },
+    { id: "watch:add", title: t("cmdWatchAdd"), key: "Ctrl+D", run: () => addToWatch(chartTarget) },
+    { id: "spec", title: t("cmdSpec"), key: "", run: () => { setTab("chart"); setMw("spec"); } },
+    ...(Tester ? [{ id: "tester", title: t("cmdTester"), key: "", run: () => { setTab("chart"); setTester(true); } }] : []),
+    { id: "kind:toggle", title: t("cmdKind"), key: "Ctrl+P",
+      run: () => openCoin(chartTarget.base, chartTarget.kind === "perp" ? "spot" : "perp", chartTarget.venue, openChart) },
+    // без run — исполняют Scalp (B/S/X/H) и обработчик C ниже через hit()
+    // Р5: закрытие позиции — Shift+X / Shift+H
+    ...(["B", "S", "H", "X", "C"] as const).map((k) => ({ id: `trade:${k}`, title: t(`cmdTrade_${k}` as Msg), key: (k === "H" || k === "X" ? "Shift+" : "") + k })),
+  ];
   const spreadSortState = useSort();
   const pairSortState = useSort();
   const fundSortState = useSort();
@@ -552,8 +622,11 @@ export function App() {
   const [filters, setFilters] = useState<Filters>(loadFilters);
   const patchFilters = (patch: FilterPatch) => setFilters((f) => ({ ...f, ...(typeof patch === "function" ? patch(f) : patch) }));
   const viewRef = useRef("");
+  const scanRef = useRef("");
+  const notifyRef = useRef("");
   const tgRef = useRef<HTMLDivElement>(null);
   const [spreads, setSpreads] = useState<CrossSpread[]>([]);
+  const [spreadTotal, setSpreadTotal] = useState(0);
   const [pairs, setPairs] = useState<PairRow[]>([]);
   const [funding, setFunding] = useState<FundingRow[]>([]);
   const [alerts, setAlerts] = useState<AlertEvent[]>([]);
@@ -566,7 +639,11 @@ export function App() {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(patch),
-    }).then((r) => r.json());
+    }).then(async (r) => {
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.detail || r.statusText); // R9: порог бота вне пределов — ядро объяснило почему
+      return j;
+    });
     setSettings(saved);
   };
   const toggleWatch = (base: string) =>
@@ -582,6 +659,14 @@ export function App() {
     const id = window.setInterval(load, 10_000);
     return () => window.clearInterval(id);
   }, []);
+  const [candleN, setCandleN] = useState(0);
+  const [foot, setFootText] = useState(""); // Н-13: «N строк · на чч:мм:сс» Портфеля и Дневника
+  useEffect(() => {
+    const on = (e: Event) => setFootText(String((e as CustomEvent).detail ?? ""));
+    window.addEventListener("arb-foot", on);
+    return () => window.removeEventListener("arb-foot", on);
+  }, []);
+  useWs("ui_candles", (m) => setCandleN(m.n));
   const [notify, setNotify] = useState(() => typeof Notification !== "undefined" && Notification.permission === "granted");
   const [showSettings, setShowSettings] = useState(false);
   const [selSpread, setSelSpread] = useState<CrossSpread | null>(null);
@@ -607,6 +692,9 @@ export function App() {
   const [selPair, setSelPair] = useState<PairRow | null>(null);
   const [books, setBooks] = useState<Record<string, OrderBook>>({});
   const [tapes, setTapes] = useState<Record<string, TapeTrade[]>>({});
+  const [extraSubs, setExtraSubs] = useState<{ venue: string; symbol: string; kind: string }[]>([]);
+  // источник стакана и ленты графика, как feed_src окна: ключ билета demo — demo-биржа этого ключа, иначе живой рынок (V-06)
+  const [feed, setFeed] = useState<{ demo?: true; keyId?: string }>({});
   const [zPoints, setZPoints] = useState<{ ts: number; z: number }[] | null>(null);
   const zRef = useRef(zPoints);
   zRef.current = zPoints;
@@ -620,7 +708,6 @@ export function App() {
   const [now, setNow] = useState(Date.now());
   const [quoteAt, setQuoteAt] = useState(0);
   const [flash, setFlash] = useState<Record<string, number>>({});
-  const [ticket, setTicket] = useState<LegPick | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [orders, setOrders] = useState<LiveOrder[]>([]);
   const [positions, setPositions] = useState<LivePos[]>([]);
@@ -638,10 +725,28 @@ export function App() {
     });
   };
   const posSeen = useRef(new Set<string>());
-  const [tapeH, setTapeH] = useState(156);
-  const [chartH, setChartH] = useState(220);
-  const [rightW, setRightW] = useState(() => Math.round(window.innerWidth * 0.5));
   const [quote, setQuote] = useState(100);
+  // «Стаканы ног» на «Спредах» и мейкер для их лимиток (по умолчанию включён) — помним в браузере, как QSettings окна
+  const stored = (k: string, dflt: boolean) => {
+    try {
+      const v = localStorage.getItem(k);
+      return v == null ? dflt : v === "1";
+    } catch {
+      return dflt;
+    }
+  };
+  const [legOn, setLegOnState] = useState(() => stored("arb.legbooks", false));
+  const [legPost, setLegPostState] = useState(() => stored("arb.legPostOnly", true));
+  const keep = (k: string, on: boolean) => {
+    try {
+      localStorage.setItem(k, on ? "1" : "0");
+    } catch {
+      /* на сеанс */
+    }
+  };
+  const setLegOn = (on: boolean) => { setLegOnState(on); keep("arb.legbooks", on); };
+  const setLegPost = (on: boolean) => { setLegPostState(on); keep("arb.legPostOnly", on); };
+  const [legKey, setLegKey] = useState<Record<string, string>>({}); // ключ ноги по бирже — выбран явно (ревью H2)
   // Шаг стакана в тиках по рынку (venue|symbol), помним в браузере.
   const [groups, setGroups] = useState<Record<string, number>>(() => {
     try {
@@ -674,27 +779,14 @@ export function App() {
     } catch {
       /* на сеанс */
     }
-    if (on && typeof Notification !== "undefined" && Notification.permission === "default") void Notification.requestPermission();
-  };
-  const [blotOpen, setBlotOpenState] = useState(() => {
-    try {
-      return localStorage.getItem("arb.blot") !== "0";
-    } catch {
-      return true;
-    }
-  });
-  const setBlotOpen = (on: boolean) => {
-    setBlotOpenState(on);
-    try {
-      localStorage.setItem("arb.blot", on ? "1" : "0");
-    } catch {
-      /* на сеанс */
-    }
+    if (on && typeof Notification !== "undefined" && Notification.permission === "default") void Notification.requestPermission().then((p) => setNotify(p === "granted"));
   };
   const soundRef = useRef(sound);
   soundRef.current = sound;
   const tRef = useRef(t);
   tRef.current = t;
+  // сокет открыт один раз — клик по уведомлению берёт свежий openAlert (актуальный список спредов)
+  const openAlertRef = useRef<(a: AlertEvent) => void>(() => {});
   const positionsRef = useRef<LivePos[]>([]);
   // Сигнал и уведомление: исполнение ордера, закрытие позиции.
   const ding = (text: string) => {
@@ -705,11 +797,13 @@ export function App() {
       new Notification("ArbDesk", { body: text, tag: "fill" });
     }
   };
-  const [quoteCcy, setQuoteCcy] = useState<"USDT" | "USD">("USDT");
+  const quoteCcy = "USDT";
   const [keys, setKeys] = useState<KeyRow[]>([]);
   const onKeys = useMemo(() => (rows: KeyRow[]) => setKeys(rows), []);
   const wsRef = useRef<WebSocket | null>(null);
-  const watchRef = useRef<{ venue: string; symbol: string; kind: MarketKind }[]>([]);
+  const watchRef = useRef<{ venue: string; symbol: string; kind: string; tape?: boolean }[]>([]);
+  const feedRef = useRef({ at: "", demo: false }); // стакан и лента открытой монеты — только из её источника
+  const feedSig = useRef("");
   const prevSpread = useRef(new Map<string, number>());
 
   useEffect(() => {
@@ -733,6 +827,25 @@ export function App() {
     }, 200);
     return () => window.clearTimeout(id);
   }, [search, filters, starred]);
+
+  // M7: видимость «Спредов»/«Фандинга» — ядру (вкладка приложения и вкладка браузера)
+  useEffect(() => {
+    const send = () => {
+      scanRef.current = JSON.stringify(scanMsg(tab, document.visibilityState));
+      const ws = wsRef.current;
+      if (ws && ws.readyState === 1) ws.send(scanRef.current);
+    };
+    send();
+    document.addEventListener("visibilitychange", send);
+    return () => document.removeEventListener("visibilitychange", send);
+  }, [tab]);
+
+  // F-08: уведомления об алертах этой вкладки — ядру; частый опрос алертов только при них (или Telegram)
+  useEffect(() => {
+    notifyRef.current = JSON.stringify(notifyMsg(notify));
+    const ws = wsRef.current;
+    if (ws && ws.readyState === 1) ws.send(notifyRef.current);
+  }, [notify]);
 
   useEffect(() => {
     if (!showSettings) return;
@@ -764,8 +877,11 @@ export function App() {
       wsRef.current = ws;
       ws.onopen = () => {
         setWsOk(true);
+        setSocket(ws);
         if (watchRef.current.length) ws?.send(JSON.stringify({ type: "books", books: watchRef.current }));
         if (viewRef.current) ws?.send(viewRef.current);
+        if (scanRef.current) ws?.send(scanRef.current);
+        if (notifyRef.current) ws?.send(notifyRef.current);
       };
       ws.onclose = (ev) => {
         if (ev.code === 4401) return location.reload();  // вход истёк или сброшен: показать форму входа
@@ -790,8 +906,12 @@ export function App() {
           price?: number | null;
           kind?: string;
           keyId?: string;
+          big?: { usd: number; share: number };
+          demo?: boolean;
         };
+        emit(msg);
         if (msg.type === "hello") {
+          setBig(msg.big); // порог «крупного ордера» — из ядра, как у окна (ревью N6)
           if (msg.settings) setSettings(msg.settings);
           if (msg.alerts) setAlerts(msg.alerts);
         }
@@ -807,6 +927,7 @@ export function App() {
           if (Object.keys(hit).length) setFlash((f) => ({ ...f, ...hit }));
           setQuoteAt(at);
           setSpreads(rows);
+          setSpreadTotal((msg as { total?: number }).total ?? rows.length);
         }
         if (msg.type === "pairs") {
           setPairs(msg.rows as PairRow[]);
@@ -848,13 +969,17 @@ export function App() {
         if (msg.type === "alert" && msg.alert) {
           setAlerts((a) => [...a.slice(-80), msg.alert!]);
           if (document.hidden && typeof Notification !== "undefined" && Notification.permission === "granted") {
-            new Notification(msg.alert.title, { body: msg.alert.text, tag: msg.alert.kind });
+            const a = msg.alert;
+            const n = new Notification(srvText(a.title, lang), { body: srvText(a.text, lang), tag: a.kind });
+            n.onclick = () => { window.focus(); n.close(); openAlertRef.current(a); };
           }
         }
-        if (msg.type === "book" && msg.book) {
+        const other = (venue?: string, symbol?: string, demo?: unknown) =>
+          `${venue}|${symbol}` === feedRef.current.at && !!demo !== feedRef.current.demo; // demo-ключ — только demo-стакан, как окно
+        if (msg.type === "book" && msg.book && !other(msg.book.venue, msg.book.symbol, msg.book.demo)) {
           setBooks((b) => ({ ...b, [`${msg.book!.venue}|${msg.book!.symbol}`]: msg.book! }));
         }
-        if (msg.type === "tape" && msg.trades && msg.venue && msg.symbol) {
+        if (msg.type === "tape" && msg.trades && msg.venue && msg.symbol && !other(msg.venue, msg.symbol, msg.demo)) {
           const key = `${msg.venue}|${msg.symbol}`;
           const add = msg.trades;
           setTapes((prev) => {
@@ -871,6 +996,7 @@ export function App() {
       window.clearTimeout(retry);
       ws?.close();
       wsRef.current = null;
+      setSocket(null);
     };
   }, []);
 
@@ -891,12 +1017,23 @@ export function App() {
   }, [selSpread, selPair]);
 
   useEffect(() => {
-    // На вкладке «Графики» подписываемся и на стакан/ленту выбранной монеты (сервер держит до 4 потоков на окно).
-    const subs = tab === "chart" ? [...watch, { venue: chartTarget.venue, symbol: chartTarget.symbol, kind: chartTarget.kind }] : watch;
+    // На «Графиках» и «Торговле» подписываемся и на стакан/ленту выбранной монеты (сервер держит до 4 потоков на окно).
+    const subs: { venue: string; symbol: string; kind: string; tape?: boolean }[] =
+      tab === "chart" || tab === "trade" ? [...watch.filter((w) => w.venue !== chartTarget.venue || w.symbol !== chartTarget.symbol),
+        { venue: chartTarget.venue, symbol: chartTarget.symbol, kind: chartTarget.kind, ...feed }] : [...watch];
+    feedRef.current = tab === "chart" || tab === "trade" ? { at: `${chartTarget.venue}|${chartTarget.symbol}`, demo: !!feed.demo } : { at: "", demo: false };
+    const at = `${chartTarget.venue}|${chartTarget.symbol}`;
+    if (feedSig.current !== `${at}|${!!feed.demo}`) { // источник сменился (demo ↔ живой) — прежний стакан и лента не годятся
+      feedSig.current = `${at}|${!!feed.demo}`;
+      setBooks(({ [at]: _b, ...rest }) => rest); // eslint-disable-line @typescript-eslint/no-unused-vars
+      setTapes(({ [at]: _t, ...rest }) => rest); // eslint-disable-line @typescript-eslint/no-unused-vars
+    }
+    // доп. графики раскладки — только лента; одна монета на двух графиках — один поток
+    if (tab === "chart") extraSubs.forEach((x) => !subs.some((y) => y.venue === x.venue && y.symbol === x.symbol && y.kind === x.kind) && subs.push({ ...x, tape: true }));
     watchRef.current = subs;
     const ws = wsRef.current;
     if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "books", books: subs }));
-  }, [watch, wsOk, tab, chartTarget]);
+  }, [watch, wsOk, tab, chartTarget, extraSubs, feed]);
 
   useEffect(() => {
     if (!selPair) {
@@ -1000,17 +1137,34 @@ export function App() {
     const next = legSpread(liveSpread.base, liveSpread.quote, liveSpread.kind, buy, sell, fee);
     setSelSpread(spreads.find((r) => r.id === next.id) || next);
   };
+  // Лимитка ноги по цене уровня: тот же place ядра, что у «Графиков» (risk.check, integrity, client_id — там).
+  // LIVE — карточкой; крупная (правило ядра BIG_ORDER) — карточкой всегда, и на demo. Как legs.place окна.
+  const placeLeg = async (role: "buy" | "sell", leg: Leg, key: KeyRow | undefined, px: number) => {
+    const name = VENUE_LABEL[leg.venue as VenueId] || leg.venue;
+    if (!key) {
+      setNotice(t(keys.filter((k) => k.venue === leg.venue && !k.locked).length > 1 ? "lbPickKey" : "chNoKey", { venue: name }));
+      return;
+    }
+    if (!(px > 0) || !(quote > 0)) return;
+    const amount = `${quote} USDT`;
+    const text = `${role === "buy" ? t("tBuy") : t("tSell")} ${leg.symbol} @ ${priceGrp(px, lang)} · ${amount} · ${name}`;
+    const card = orderCard(t, role, leg, key.demo, priceGrp(px, lang), amount, legPost ? [[t("tPost"), "✓"]] : []);
+    if (bigUsd(quote) ? !await ask({ ...card, note: t("opBigAsk"), text: `${t("opBigAsk")}\n${text}?` }) : !await liveOk(key.demo, text, card)) return;
+    sendTrade({ type: "place", keyId: key.id, confirmLive: !key.demo, venue: leg.venue, kind: leg.kind, symbol: leg.symbol,
+      side: role, price: px, notional: quote, postOnly: legPost });
+  };
+  const legsShown = tab === "cross" && legOn && !!selSpread;
+  // UX-24: последняя связка по выбранной монете — итог виден там же, где её открыли
+  const lastPair = liveSpread
+    ? jrows.filter((r) => r.base === liveSpread.base && r.quote === liveSpread.quote && r.kind === liveSpread.kind)
+        .reduce<JRow | null>((m, r) => (!m || (r.ts || 0) > (m.ts || 0) ? r : m), null)
+    : null;
   const leftBook = watch[0] ? books[`${watch[0].venue}|${watch[0].symbol}`] || null : null;
   const rightBook = watch[1] ? books[`${watch[1].venue}|${watch[1].symbol}`] || null : null;
   const buyPx = leftBook?.asks[0]?.price || liveSpread?.buyAsk;
   const sellPx = rightBook?.bids[0]?.price || liveSpread?.sellBid;
   const livePct = buyPx && sellPx ? ((sellPx - buyPx) / buyPx) * 100 : null;
   const age = quoteAt ? Math.max(0, (now - quoteAt) / 1000) : null;
-  useEffect(() => {
-    if (!ticket) return;
-    const timer = window.setTimeout(() => setTicket(null), 3200);
-    return () => window.clearTimeout(timer);
-  }, [ticket]);
   useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(null), 3200);
@@ -1024,28 +1178,31 @@ export function App() {
     }
     ws.send(JSON.stringify(body));
   };
-  // Несколько открытых ключей на бирже — пользователь выбирает явно, молча не берём ни один.
-  const pickKey = (venue: string) => {
+  // Несколько открытых ключей на бирже — пользователь выбирает явно (карточкой), молча не берём ни один.
+  const pickKey = async (venue: string) => {
     const mine = keys.filter((row) => row.venue === venue && !row.locked);
     if (mine.length <= 1) return mine[0];
-    const list = mine.map((row, i) => `${i + 1}) ${row.demo ? "demo" : "LIVE"} · ${row.id}`).join("\n");
-    const n = Number(window.prompt(`${t("pickKey")}\n${list}`, "1"));
-    return mine[n - 1];
+    const i = await choose({ live: false, title: VENUE_LABEL[venue as VenueId] || venue, text: t("pickKeyCard"),
+      choices: mine.map((row) => `${row.demo ? "demo" : "LIVE"} · ${row.id}`) });
+    return i == null ? undefined : mine[i];
   };
-  // Боевой ключ: каждое действие, кроме отмены, — через подтверждение. Сервер без него откажет.
-  const liveOk = (demo: boolean, text: string) => demo || window.confirm(`${t("liveConfirm")}\n${text}`);
-  const openPair = () => {
+  // Боевой ключ: каждое действие, кроме отмены, — через подтверждение (UX-06: ордер — карточкой с полосой LIVE).
+  // Сервер без него откажет.
+  const liveOk = async (demo: boolean, text: string, card?: Card) =>
+    demo || ask(card ? { ...card, live: true } : { live: true, text: `${t("liveConfirm")}\n${text}` });
+  const openPair = async () => {
     if (!liveSpread) return;
     if (keyState(keys, liveSpread.buyVenue) !== "open" || keyState(keys, liveSpread.sellVenue) !== "open") {
       setNotice(t("needKeys"));
       return;
     }
-    const kb = pickKey(liveSpread.buyVenue);
-    const ks = kb && pickKey(liveSpread.sellVenue);
+    const kb = await pickKey(liveSpread.buyVenue);
+    const ks = kb && await pickKey(liveSpread.sellVenue);
     if (!kb || !ks) return;
     const demo = kb.demo && ks.demo;
     const what = `${liveSpread.base} ${liveSpread.kind}: ${VENUE_LABEL[liveSpread.buyVenue]} → ${VENUE_LABEL[liveSpread.sellVenue]} · ${quote} ${quoteCcy}`;
-    if (!liveOk(demo, what)) return;
+    // крупная нога — карточка всегда, и на demo (F-04)
+    if (!(bigUsd(quote) ? await ask({ live: !demo, text: `${t("opBigAsk")}\n${what}?` }) : await liveOk(demo, what))) return;
     sendTrade({
       type: "pair_open", kind: liveSpread.kind, notional: quote, tolPct, confirmLive: !demo,
       buy: { venue: liveSpread.buyVenue, symbol: liveSpread.buySymbol, keyId: kb.id },
@@ -1058,45 +1215,39 @@ export function App() {
       && p.side === (l.side === "buy" ? "long" : "short"));
   const dismissPair = (row: JRow) => {
     const failed = row.status === "failed";
-    if (!window.confirm(t(failed ? "jDropAsk" : "jMarkAsk", { pair: `${row.base}/${row.quote} ${row.kind}` }))) return;
-    sendTrade({ type: "pair_dismiss", id: row.id });
+    void ask({ live: false, text: t(failed ? "jDropAsk" : "jMarkAsk", { pair: `${row.base}/${row.quote} ${row.kind}` }) })
+      .then((ok) => ok && sendTrade({ type: "pair_dismiss", id: row.id }));
   };
-  const pairAct = (row: JRow, type: "pair_fix" | "pair_close", action?: "chase" | "unwind") => {
+  // Клик по алерту (как openAlert окна): связка на «Спредах», если она ещё в списке, иначе график монеты.
+  const openAlert = (a: AlertEvent) => {
+    const row = a.spread ? spreads.find((r) => r.id === a.spread) : undefined;
+    if (row) {
+      setSelSpread(row);
+      setSelPair(null);
+      setTab("cross");
+    } else if (a.venue && a.symbol) {
+      openChart({ venue: a.venue as VenueId, symbol: a.symbol, kind: (a.market || "perp") as ChartTarget["kind"], base: a.base || a.symbol.split("/")[0] });
+    }
+  };
+  openAlertRef.current = openAlert;
+  const pairAct = async (row: JRow, type: "pair_fix" | "pair_close", action?: "chase" | "unwind") => {
     const demo = row.legs.every((l) => l.demo);
     if (type === "pair_close") {
       // Закрытие необратимо — подтверждаем и на demo; на live текст уже содержит предупреждение.
       const legs = row.legs.map((l) => `${VENUE_LABEL[l.venue as VenueId] || l.venue} ${l.side === "buy" ? "sell" : "buy"} ${(l.role === "buy" ? row.qtyBuy : row.qtySell).toPrecision(4)}`).join(" · ");
       const what = t("jCloseAsk", { pair: `${row.base}/${row.quote} ${row.kind}`, legs, tol: row.tolPct });
-      if (!(demo ? window.confirm(what) : liveOk(false, what))) return;
-    } else if (!liveOk(demo, `${row.base}: ${action}`)) return;
+      if (!(demo ? await ask({ live: false, tone: "close", text: what }) : await liveOk(false, what))) return;
+    } else if (!await liveOk(demo, `${row.base}: ${action}`)) return;
     if (type === "pair_close") setClosing((c) => new Set(c).add(`pair:${row.id}`));
     sendTrade({ type, id: row.id, action, confirmLive: !demo });
   };
-  const onPick = (leg: LegPick) => {
-    if (keyState(keys, leg.venue) !== "open") {
-      setTicket(leg);
-      return;
-    }
-    const key = pickKey(leg.venue);
-    if (!key) return;
-    const side = leg.role === "buy" ? "buy" : "sell";
-    const notional = leg.quote || quote;
-    if (!liveOk(key.demo, `${side} ${leg.symbol} @ ${leg.price} · $${notional} · ${leg.venue}`)) return;
-    sendTrade({
-      type: "place",
-      keyId: key.id,
-      confirmLive: !key.demo,
-      venue: leg.venue,
-      kind: leg.kind,
-      symbol: leg.symbol,
-      side,
-      price: leg.price,
-      notional,
-    });
-  };
-  const amendOrder = (row: LiveOrder, price: number) => {
-    if (!price) return;
-    if (!liveOk(row.demo, `${row.side} ${row.symbol}: ${row.price} → ${price} · ${row.venue}`)) return;
+  // цена и/или объём; что не поменялось — не шлём (bytx сам решит: amend или снять+выставить с тем же тегом)
+  const amendOrder = async (row: LiveOrder, price: number, size?: number) => {
+    const px = price && price !== row.price ? price : undefined;
+    const sz = size && size !== row.size ? size : undefined;
+    if (!px && !sz) return;
+    const what = [px ? `${row.price} → ${px}` : "", sz ? `${row.size} → ${sz}` : ""].filter(Boolean).join(" · ");
+    if (!await liveOk(row.demo, `${row.side === "buy" ? t("tBuy") : t("tSell")} ${row.symbol}: ${what} · ${row.venue}`)) return;
     sendTrade({
       type: "amend",
       keyId: row.keyId,
@@ -1106,7 +1257,8 @@ export function App() {
       symbol: row.symbol,
       orderId: row.id,
       side: row.side,
-      price,
+      ...(px ? { price: px } : {}),
+      ...(sz ? { size: sz } : {}),
     });
   };
   const cancelOrder = (row: LiveOrder) => {
@@ -1131,12 +1283,13 @@ export function App() {
   // C — снять все свои ордера по открытым стаканам (связка или вкладка графика). По коду клавиши — работает и в русской раскладке.
   const cancelOpen = useRef(() => {});
   cancelOpen.current = () => {
-    const legs: { venue: string; symbol: string; kind: string }[] = tab === "chart" ? [chartTarget] : watch.filter(Boolean);
+    if (tab === "chart" || tab === "trade") return; // на графике и «Торговле» C обрабатывает Scalp: только ключ билета
+    const legs: { venue: string; symbol: string; kind: string }[] = watch.filter(Boolean);
     orders.filter((o) => legs.some((l) => o.venue === l.venue && o.symbol === l.symbol && o.kind === l.kind)).forEach(cancelOrder);
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.code !== "KeyC" || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+      if (!hit(e, "trade:C") || e.repeat) return;
       if (e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable]")) return;
       e.preventDefault();
       cancelOpen.current();
@@ -1144,57 +1297,9 @@ export function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  const atBook = (i: 0 | 1) => (p: LivePos) =>
-    !!watch[i] && p.size > 0 && p.venue === watch[i].venue && p.symbol === watch[i].symbol && p.kind === watch[i].kind;
-  const otherPos = positions.filter((p) => !atBook(0)(p) && !atBook(1)(p));
-  const dragTape = (e: ReactPointerEvent) => {
-    const y0 = e.clientY;
-    const h0 = tapeH;
-    const move = (ev: PointerEvent) => setTapeH(Math.min(560, Math.max(140, h0 + y0 - ev.clientY)));
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  };
-  const dragCharts = (e: ReactPointerEvent) => {
-    const y0 = e.clientY;
-    const h0 = chartH;
-    const max = Math.round(window.innerHeight * 0.55);
-    const move = (ev: PointerEvent) => setChartH(Math.min(max, Math.max(120, h0 + ev.clientY - y0)));
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  };
-  const dragWidth = (e: ReactPointerEvent) => {
-    const x0 = e.clientX;
-    const w0 = rightW;
-    const parent = (e.currentTarget as HTMLElement).parentElement;
-    const max = Math.max(520, (parent?.clientWidth || 1400) - 340);
-    const move = (ev: PointerEvent) => setRightW(Math.min(max, Math.max(460, w0 + x0 - ev.clientX)));
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  };
-  const toastVenue = ticket ? VENUE_LABEL[ticket.venue as keyof typeof VENUE_LABEL] || ticket.venue : "";
-  const toastState = ticket ? keyState(keys, ticket.venue) : "none";
-  const toastText =
-    toastState === "locked"
-      ? t("toastLocked", { venue: toastVenue })
-      : toastState === "open"
-        ? t("toastOpen", { venue: toastVenue })
-        : t("toastNone", { venue: toastVenue });
-
   return (
     <div className="app">
-      <header className="top">
+      <header className="top" ref={topRef}>
         <a className="sign" href="https://byttrade.com" target="_blank" rel="noreferrer">
           <span className="sign-marks" aria-hidden>
             {["binance", "bybit", "okx", "bitget"].map((id) => (
@@ -1204,22 +1309,20 @@ export function App() {
           <span className="sign-text">
             {t("signBefore")}<b>{t("signStrong")}</b>
           </span>
-          <img className="sign-byt" src="/logos/byt.svg" alt="" />
         </a>
         <div className="logo">
           <img src="/logos/byt.svg" alt="BYTtrade" />
           <span>Arb<b>Desk</b></span>
         </div>
         <Tabs
-          items={[
-            { id: "cross", label: t("spreads") },
-            { id: "pairs", label: t("pairs") },
-            { id: "funding", label: t("funding") },
-            { id: "chart", label: t("chart") },
-            { id: "alerts", label: t("alerts") },
-            { id: "journal", label: t("journal") },
-            { id: "diary", label: t("diary") },
-          ]}
+          items={TABS.map((id) => ({
+            id,
+            sep: TAB_SEP.has(id),
+            label: t(({ cross: "spreads", pairs: "pairs", funding: "funding", chart: "chart", trade: "tTab", alerts: "alerts", journal: "journal",
+              diary: "diary", bots: "bots", portfolio: "pfTitle", screen: "scrTab", fundarb: "faTab" } as const)[id]),
+            // ступень 1 шапки — «Дневник» вместо «Дневник и PnL» (CSS)
+            ...(id === "diary" ? { short: t("diaryShort") } : {}),
+          }))}
           value={tab}
           onChange={(id) => setTab(id as Tab)}
         />
@@ -1242,30 +1345,33 @@ export function App() {
             </button>
           )}
         </label>
+        {/* B1: тесно — только лупа на своём месте; клик — палитра поиска монет и команд (⌘K), как в окне */}
+        <button type="button" className="search-lupa" aria-label={t("search")} data-tip={t("searchPh")} onClick={openPalette}>
+          <svg viewBox="0 0 24 24" aria-hidden>
+            <circle cx="11" cy="11" r="6.5" />
+            <path d="m16 16 4.5 4.5" />
+          </svg>
+        </button>
         <div className="grow" />
         <div className="tools">
-        <HelpMenu onTour={(ch) => setShowTour(ch || "")} />
-        <div className="lang">
-          <button type="button" className={lang === "en" ? "on" : ""} onClick={() => setLang("en")}>
-            EN
-          </button>
-          <button type="button" className={lang === "ru" ? "on" : ""} onClick={() => setLang("ru")}>
-            RU
-          </button>
-        </div>
-        <Keys onRows={onKeys} />
+        <Palette commands={commands} onPick={openChart} venue={chartTarget.venue} />
+        <HelpMenu onTour={(ch) => setShowTour(ch || "")} onQuick={() => setQuick(true)} sound={sound} onSound={setSound} />
         <span className={`chip status ${wsOk ? "" : "off"}`}>
           <i className="dot" />
           <b>{wsOk ? "live" : "off"}</b>
           <span>{t("quotes")}</span>
           <span className="age">{age == null ? "—" : `${age.toFixed(1)}${t("sec")}`}</span>
         </span>
+        {liveOne && <span className="live-one" aria-label={`${t("oneClickShort")} · LIVE`} data-tip={`${t("oneClickShort")} · LIVE`}>⚡</span>}
+        {keys.some((k) => !k.locked) && <PanicButton onNotice={setNotice} />}
+        <Keys onRows={onKeys} onPage={() => setTab("portfolio")} openAsk={keysAsk}
+          openOn={(id) => ({ pos: positions.filter((p) => p.keyId === id && p.size > 0).length, ords: orders.filter((o) => o.keyId === id).length })} />
         <div className="wallet" ref={tgRef} data-tour="telegram">
-          <button className={`chip ${showSettings ? "on" : ""}`} onClick={() => setShowSettings((v) => !v)}>
+          <button className={`chip ${showSettings ? "on" : ""}`} aria-label="Telegram" data-tip="Telegram" onClick={() => setShowSettings((v) => !v)}>
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path fill="currentColor" d="M21.6 3.4 2.4 10.8c-1.2.5-1.2 1.1-.2 1.4l4.9 1.5 1.9 5.9c.2.7.1 1 .9.9.4 0 .6-.2.8-.4l2.7-2.6 5.4 4c1 .6 1.7.3 2-.9l3.6-16.3c.4-1.4-.5-2.1-1.8-1.6zM8.7 13.6l8.8-5.5c.4-.3.8-.1.5.2l-7.5 6.8-.3 3.2-1.5-4.7z" />
             </svg>
-            Telegram
+            <span className="tg-text">Telegram</span>
           </button>
           {showSettings && settings && (
             <SettingsSheet
@@ -1277,10 +1383,31 @@ export function App() {
         </div>
         </div>
       </header>
+      {quick && showTour == null && (
+        <QuickStart tab={tab} done={[keys.some((k) => !k.locked), !!selSpread]} onKeys={() => setKeysAsk((n) => n + 1)}
+          onTab={(id) => setTab(id as Tab)} onTour={() => { setQuick(false); setShowTour(""); }} onClose={() => setQuick(false)} />
+      )}
+      <ConfirmHost />
+      <TipHost />
       {showTour != null && <Tour key={showTour} tab={tab} chapter={showTour || undefined} onTab={(id) => setTab(id as Tab)} onClose={() => setShowTour(null)} />}
 
-      {tab === "diary" ? <Diary /> : tab === "chart" ? (
+      {tab === "chart" && tester && Tester && (
+        <div className="tester-pop">
+          <Tester venue={chartTarget.venue} symbol={chartTarget.symbol} kind={chartTarget.kind} tf="4h" onClose={() => setTester(false)} />
+        </div>
+      )}
+      {tab === "diary" ? <Diary /> : tab === "portfolio" ? <PortfolioPage onTrade={openChart} /> : tab === "bots" && Bots ? <div className="diary"><Bots /></div>
+        : tab === "screen" && Screener ? <div className="diary"><Screener onOpen={(venue: VenueId, kind: MarketKind, symbol: string) => {
+            // окно и вкладка заблокированы — адрес формы в сообщении, его можно открыть вручную
+            if (!openScalp({ venue, kind, symbol })) setNotice(`${sc.tx("popupLink")}: ${location.origin}${scalpUrl({ venue, kind, symbol })}`);
+          }} /></div>
+        : tab === "fundarb" && FundArb ? <div className="diary"><FundArb /></div>
+        : tab === "chart" || tab === "trade" ? (
         <Scalp
+          mode={tab}
+          watch={<MarketWatch target={chartTarget} onPick={openChart} open={mw} onOpen={setMw} />}
+          onTester={Tester && (() => setTester((v) => !v))}
+          onNotice={setNotice}
           target={chartTarget}
           onTarget={openChart}
           keys={keys}
@@ -1296,13 +1423,15 @@ export function App() {
           onAmend={amendOrder}
           group={groups[`${chartTarget.venue}|${chartTarget.symbol}`] || 1}
           onGroup={(n) => setGroup(`${chartTarget.venue}|${chartTarget.symbol}`, n)}
-          sound={sound}
-          onSound={setSound}
+          onExtra={setExtraSubs}
+          onLiveOneClick={setLiveOne}
+          onFeed={setFeed}
         />
       ) : (
       <div className="main">
-        <div className={tab === "pairs" ? "left" : "left full"}>
-          <FilterBar tab={tab} f={filters} set={patchFilters} vstat={vstat} />
+        {/* V-10: фильтры над таблицей и панелью связки, во всю ширину, как в окне */}
+        <FilterBar tab={tab} f={filters} set={patchFilters} vstat={vstat} />
+        <div className={tab === "pairs" ? "left" : legsShown ? "left legs" : "left full"}>
           <div className="table-wrap">
             {tab === "cross" && (
               <table>
@@ -1314,10 +1443,10 @@ export function App() {
                     <Th id="spread" sort={spreadSort} onSort={onSpreadSort}>{t("spread")}</Th>
                     <Th id="net" sort={spreadSort} onSort={onSpreadSort}>{t("net")}</Th>
                     <Th id="volume" sort={spreadSort} onSort={onSpreadSort}>{t("volume")}</Th>
-                    <th></th>
                   </tr>
                 </thead>
                 <tbody>
+                  {!shownSpreads.length && <tr className="empty-row"><td colSpan={6}>{t(spreadTotal ? "noneFiltered" : "connecting")}</td></tr>}
                   {shownSpreads.map((r) => {
                     const eight = r.kind === "perp" ? eightFund(fundByLeg, r) : null;
                     const both = r.spreadPct > 0 && eight != null && eight > 0.00005;
@@ -1334,7 +1463,8 @@ export function App() {
                         <button
                           type="button"
                           className={`star ${starred.includes(r.base) ? "on" : ""}`}
-                          title={t(starred.includes(r.base) ? "watchDel" : "watchAdd")}
+                          aria-label={t(starred.includes(r.base) ? "watchDel" : "watchAdd")}
+                          data-tip={t(starred.includes(r.base) ? "watchDel" : "watchAdd")}
                           onClick={(e) => {
                             e.stopPropagation();
                             toggleWatch(r.base);
@@ -1342,13 +1472,14 @@ export function App() {
                         >
                           {starred.includes(r.base) ? "★" : "☆"}
                         </button>
-                        {r.base}/{r.quote} <span className="muted">{r.kind}</span>
+                        {r.base}/{r.quote} <span className="muted">{t(r.kind === "perp" ? "tFutTag" : "tSpotTag")}</span>
                         {r.transfer && r.transfer !== "ok" && (
                           <span
                             className={`tr-flag ${r.transfer}`}
-                            title={r.transfer === "blocked"
+                            data-tip={r.transfer === "blocked"
                               ? t(r.transferWhy === "withdraw" ? "wdClosed" : "depClosed", { base: r.base, venue: VENUE_LABEL[r.transferVenue as VenueId] || "" })
                               : t("trUnknown")}
+                            aria-label={r.transfer === "blocked" ? t(r.transferWhy === "withdraw" ? "wdClosed" : "depClosed", { base: r.base, venue: VENUE_LABEL[r.transferVenue as VenueId] || "" }) : t("trUnknown")}
                           >
                             {r.transfer === "blocked" ? "⛔" : "?"}
                           </span>
@@ -1356,7 +1487,10 @@ export function App() {
                       </td>
                       <td className="leg">
                         <div className="leg-top">
-                          <Venue id={r.buyVenue} /> <span className="num">{r.buyAsk}</span>
+                          <button type="button" className="leg-link acts" data-tip={t("legChart")}
+                            onClick={(e) => { e.stopPropagation(); setSelSpread(r); setSelPair(null); openChart({ venue: r.buyVenue, symbol: r.buySymbol, kind: r.kind, base: r.base }); }}>
+                            <Venue id={r.buyVenue} /> <span className="num">{r.buyAsk}</span>
+                          </button>
                         </div>
                         {r.kind === "perp" && (
                           <FundLine
@@ -1373,7 +1507,10 @@ export function App() {
                       </td>
                       <td className="leg">
                         <div className="leg-top">
-                          <Venue id={r.sellVenue} /> <span className="num">{r.sellBid}</span>
+                          <button type="button" className="leg-link" data-tip={t("legChart")}
+                            onClick={(e) => { e.stopPropagation(); setSelSpread(r); setSelPair(null); openChart({ venue: r.sellVenue, symbol: r.sellSymbol, kind: r.kind, base: r.base }); }}>
+                            <Venue id={r.sellVenue} /> <span className="num">{r.sellBid}</span>
+                          </button>
                         </div>
                         {r.kind === "perp" && (
                           <FundLine
@@ -1405,70 +1542,24 @@ export function App() {
                       <td className="leg">
                         <div
                           className={r.netPct > 0 ? "pos" : "neg"}
-                          title={t("feesHint", { fees: (r.feesPct ?? 0).toFixed(3), slip: String(settings?.slippagePct ?? 0) })}
+                          data-tip={t("feesHint", { fees: (r.feesPct ?? 0).toFixed(3), slip: String(settings?.slippagePct ?? 0) })}
                         >
                           {r.netPct.toFixed(3)}%
                         </div>
                         {r.kind === "perp" && (
-                          <div className={`fund-line ${fundClass(eight)}`} title={t("fund8hHead")}>
+                          <div className={`fund-line ${fundClass(eight)}`} data-tip={t("fund8hHead")}>
                             8{t("hour")} {fundText(eight)}
                           </div>
                         )}
                         {r.fundNextPct != null && r.fundNextAt != null && r.fundNextAt > now && (
                           <div className={`fund-line ${fundClass(r.fundNextPct)}`}>
-                            {t("payIn", { pct: fundText(r.fundNextPct), left: lifeText((r.fundNextAt - now) / 1000, t("min"), t("hour")) })}
+                            {/* FV-16: на узком окне — короткая форма, как З7 в SpreadsView.qml («2ч 13м» → «2ч») */}
+                            <span className="pay-full">{t("payIn", { pct: fundText(r.fundNextPct), left: lifeText((r.fundNextAt - now) / 1000, t("min"), t("hour")) })}</span>
+                            <span className="pay-short">{t("payInShort", { pct: fundText(r.fundNextPct), left: lifeText((r.fundNextAt - now) / 1000, t("min"), t("hour")).split(" ")[0] })}</span>
                           </div>
                         )}
                       </td>
                       <td>{money(r.volumeUsd)}</td>
-                      <td className="acts">
-                        <button
-                          type="button"
-                          className="mini buy"
-                          title={t("buyTitle", { base: r.base, venue: VENUE_LABEL[r.buyVenue], px: r.buyAsk })}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelSpread(r);
-                            setSelPair(null);
-                            onPick({
-                              role: "buy",
-                              side: "ask",
-                              venue: r.buyVenue,
-                              symbol: r.buySymbol,
-                              kind: r.kind,
-                              price: r.buyAsk,
-                              size: r.buyAsk ? quote / r.buyAsk : 0,
-                              quote,
-                              quoteCcy,
-                            });
-                          }}
-                        >
-                          {t("buyBtn")}
-                        </button>
-                        <button
-                          type="button"
-                          className="mini sell"
-                          title={t("sellTitle", { base: r.base, venue: VENUE_LABEL[r.sellVenue], px: r.sellBid })}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelSpread(r);
-                            setSelPair(null);
-                            onPick({
-                              role: "sell",
-                              side: "bid",
-                              venue: r.sellVenue,
-                              symbol: r.sellSymbol,
-                              kind: r.kind,
-                              price: r.sellBid,
-                              size: r.sellBid ? quote / r.sellBid : 0,
-                              quote,
-                              quoteCcy,
-                            });
-                          }}
-                        >
-                          {t("sellBtn")}
-                        </button>
-                      </td>
                     </tr>
                     );
                   })}
@@ -1480,14 +1571,17 @@ export function App() {
                 <thead>
                   <tr>
                     <Th id="pair" text sort={pairSort} onSort={onPairSort}>Y / X</Th>
-                    <Th id="corr" sort={pairSort} onSort={onPairSort}>corr</Th>
-                    <Th id="coint" text sort={pairSort} onSort={onPairSort}>coint p</Th>
+                    <Th id="corr" sort={pairSort} onSort={onPairSort}>{t("colCorr")}</Th>
+                    <Th id="coint" text sort={pairSort} onSort={onPairSort}>{t("colCoint")}</Th>
                     <Th id="z" sort={pairSort} onSort={onPairSort}>|z|</Th>
                     <Th id="life" text sort={pairSort} onSort={onPairSort}>{t("life")}</Th>
                     <Th id="payoff" sort={pairSort} onSort={onPairSort}>{t("payoff")}</Th>
                   </tr>
                 </thead>
                 <tbody>
+                  {!pairRows.length && (
+                    <tr className="empty-row"><td colSpan={6}>{pairs.length ? t("noneFiltered") : `${t("pairsLabel")} ${researchText(research, t)}`}</td></tr>
+                  )}
                   {pairRows.map((r) => (
                     <tr
                       key={r.id}
@@ -1516,18 +1610,22 @@ export function App() {
               </table>
             )}
             {tab === "funding" && (
-              <table>
+              <table className="fund-tbl">
+                {/* доли колонок как FundingView.qml: 0.2 / 0.16 / 0.16 / 0.14 / 0.16 / 0.18, всё по левому краю */}
+                <colgroup><col style={{ width: "20%" }} /><col style={{ width: "16%" }} /><col style={{ width: "16%" }} />
+                  <col style={{ width: "14%" }} /><col style={{ width: "16%" }} /><col style={{ width: "18%" }} /></colgroup>
                 <thead>
                   <tr>
                     <Th id="venue" text sort={fundSort} onSort={onFundSort}>{t("venue")}</Th>
                     <Th id="pair" text sort={fundSort} onSort={onFundSort}>{t("pair")}</Th>
-                    <Th id="funding" sort={fundSort} onSort={onFundSort}>funding</Th>
+                    <Th id="funding" sort={fundSort} onSort={onFundSort}>{t("colFunding")}</Th>
                     <Th id="period" text sort={fundSort} onSort={onFundSort}>{t("fundPeriod")}</Th>
-                    <Th id="basis" sort={fundSort} onSort={onFundSort}>basis</Th>
+                    <Th id="basis" sort={fundSort} onSort={onFundSort}>{t("colBasis")}</Th>
                     <Th id="volume" sort={fundSort} onSort={onFundSort}>{t("volume")}</Th>
                   </tr>
                 </thead>
                 <tbody>
+                  {!fundRows.length && <tr className="empty-row"><td colSpan={6}>{t(spreadTotal || funding.length ? "noneFiltered" : "connecting")}</td></tr>}
                   {fundRows.map((r) => (
                     <tr key={r.id}>
                       <td><Venue id={r.venue} /></td>
@@ -1542,7 +1640,9 @@ export function App() {
               </table>
             )}
             {tab === "journal" && (
-              <table>
+              <table className="fund-tbl">
+                {/* доли колонок как JournalView.qml */}
+                <colgroup>{[8, 13, 27, 10, 8, 9, 8, 17].map((p, i) => <col key={i} style={{ width: `${p}%` }} />)}</colgroup>
                 <thead>
                   <tr>
                     <th>{t("jTime")}</th>
@@ -1552,48 +1652,51 @@ export function App() {
                     <th>{t("jEntry")}</th>
                     <th>{t("jStatus")}</th>
                     <th>PnL</th>
-                    <th></th>
+                    <th>{t("jActs")}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {jrows.length === 0 && (
-                    <tr><td colSpan={8} className="muted">{t("noJournal")}</td></tr>
+                    <tr className="empty-row"><td colSpan={8}>{t("noJournal")}</td></tr>
                   )}
                   {jrows.map((r) => (
                     <tr key={r.id}>
-                      <td className="muted">{new Date(r.ts).toLocaleString(lang === "ru" ? "ru-RU" : "en-GB", { hour12: false, day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</td>
+                      <td className="muted">{jTime(r.ts, lang)}</td>
                       <td>{r.base}/{r.quote} <span className="muted">{r.kind}{r.legs.every((l) => l.demo) ? " · demo" : " · LIVE"}</span></td>
                       <td className="leg">
                         {r.legs.map((l) => (
-                          <div key={l.role} title={l.error || ""} className={l.error ? "neg" : ""}>
+                          <div key={l.role} data-tip={l.error || ""} className={l.error ? "neg" : ""}>
                             <Venue id={l.venue} /> {l.side} {l.filled.toPrecision(4)}{l.avg ? ` @ ${price(l.avg)}` : ""}
                             {(r.status === "open" || r.status === "partial") && legGone(r, l) && (
-                              <span className="gone" title={t("jGoneHint")}> · {t("jGone")}</span>
+                              <span className="gone" data-tip={t("jGoneHint")}> · {t("jGone")}</span>
                             )}
                           </div>
                         ))}
                       </td>
                       <td>{Math.min(r.qtyBuy, r.qtySell).toPrecision(4)}{Math.abs(r.imbalance) > 0 ? <div className="neg">Δ {r.imbalance.toPrecision(3)}</div> : null}</td>
                       <td>{r.entrySpreadPct == null ? "—" : `${r.entrySpreadPct.toFixed(3)}%`}</td>
-                      <td className={`jst ${r.status}`}>{t(({ open: "stOpen", partial: "stPartial", closed: "stClosed", failed: "stFailed", closing: "stClosing" } as const)[r.status as "open"] || "stOpen")}</td>
-                      <td className={r.pnl == null ? "muted" : r.pnl >= 0 ? "pos" : "neg"} title={r.legs.some((l) => l.exit?.outside) ? t("jApproxHint") : undefined}>
+                      <td className={`jst ${r.status}`}>{t(JST_KEY[r.status as "open"] || "stOpen")}</td>
+                      <td className={r.pnl == null ? "muted" : r.pnl >= 0 ? "pos" : "neg"} data-tip={r.legs.some((l) => l.exit?.outside) ? t("jApproxHint") : undefined}>
                         {r.pnl == null ? "—" : `${r.legs.some((l) => l.exit?.outside) ? "≈ " : ""}${r.pnl >= 0 ? "+" : ""}${r.pnl.toFixed(2)}`}
                       </td>
                       <td className="acts">
                         {r.status === "partial" && (
                           <>
-                            <button type="button" className="mini buy" title={t("jChaseHint")} onClick={() => pairAct(r, "pair_fix", "chase")}>{t("jChase")}</button>
-                            <button type="button" className="mini" title={t("jUnwindHint")} onClick={() => pairAct(r, "pair_fix", "unwind")}>{t("jUnwind")}</button>
+                            <button type="button" className="mini buy" data-tip={t("jChaseHint")} onClick={() => pairAct(r, "pair_fix", "chase")}>{t("jChase")}</button>
+                            <button type="button" className="mini" data-tip={t("jUnwindHint")} onClick={() => pairAct(r, "pair_fix", "unwind")}>{t("jUnwind")}</button>
                           </>
                         )}
                         {(r.status === "open" || r.status === "partial") && (
-                          <button type="button" className="mini sell" title={t("jCloseHint")} disabled={closing.has(`pair:${r.id}`)} onClick={() => pairAct(r, "pair_close")}>{closing.has(`pair:${r.id}`) ? "…" : t("jClose")}</button>
+                          <button type="button" className="mini sell" data-tip={t("jCloseHint")} disabled={closing.has(`pair:${r.id}`)} onClick={() => pairAct(r, "pair_close")}>{closing.has(`pair:${r.id}`) ? "…" : t("jClose")}</button>
                         )}
                         {(r.status === "open" || r.status === "partial") && (
-                          <button type="button" className={`mini${r.legs.some((l) => legGone(r, l)) ? " warn" : ""}`} title={t("jMarkHint")} onClick={() => dismissPair(r)}>{t("jMark")}</button>
+                          <button type="button" className={`mini${r.legs.some((l) => legGone(r, l)) ? " warn" : ""}`} data-tip={t("jMarkHint")} onClick={() => dismissPair(r)}>{t("jMark")}</button>
                         )}
                         {r.status === "failed" && (
-                          <button type="button" className="mini" title={t("jDropHint")} onClick={() => dismissPair(r)}>{t("jDrop")}</button>
+                          <button type="button" className="mini" data-tip={t("jDropHint")} onClick={() => dismissPair(r)}>{t("jDrop")}</button>
+                        )}
+                        {r.legs.some((l) => [l, ...(l.fixes || []), l.exit || {}].some((p) => p.unknown && !p.checked)) && (
+                          <button type="button" className="mini warn" data-tip={t("jCheckHint")} onClick={() => sendTrade({ type: "pair_check", id: r.id })}>{t("jCheck")}</button>
                         )}
                       </td>
                     </tr>
@@ -1614,15 +1717,37 @@ export function App() {
                   </button>
                 )}
                 {alerts.length === 0 && <div className="empty">{t("noAlerts")}</div>}
-                {[...alerts].reverse().filter((a) => !filters.alertKind || a.kind === filters.alertKind).map((a) => (
-                  <div className="alert" key={a.id}>
-                    <div className="t">{a.title}</div>
-                    <div>{a.text}</div>
-                  </div>
-                ))}
+                {(() => {
+                  const rows = groupAlerts([...alerts].reverse().filter((a) => !filters.alertKind || a.kind === filters.alertKind));
+                  if (alerts.length && !rows.length) return <div className="empty">{t("noneFiltered")}</div>;
+                  return rows.map(({ a, n }) => (
+                    <div className={`alert${a.kind === "threshold" && (a.net ?? 0) < 0 ? " dim" : ""}${a.spread || a.symbol ? " go" : ""}`} key={a.id} data-tip={srvText(`${a.title}\n${a.text}`, lang)}
+                      onClick={() => openAlert(a)}>
+                      <span className="al-time">{new Date(a.ts).toLocaleTimeString(lang === "ru" ? "ru-RU" : "en-GB", { hour12: false })}</span>
+                      <span className={`al-kind ${a.kind}`}>{ALERT_SIGN[a.kind] || "•"}</span>
+                      <b>{srvText(a.title, lang)}</b>
+                      {n > 1 && <span className="al-n">×{n}</span>}
+                      <span className="al-line">{srvText(a.text, lang).split("\n").filter(Boolean).join(" · ")}</span>
+                    </div>
+                  ));
+                })()}
               </div>
             )}
           </div>
+          {legsShown && selSpread && (
+            <div className="scalp-legs">
+              <ScalpButton label={VENUE_LABEL[selSpread.buyVenue]} target={{ venue: selSpread.buyVenue, symbol: selSpread.buySymbol, kind: selSpread.kind, keyId: legKey[selSpread.buyVenue] }} />
+              <ScalpButton label={VENUE_LABEL[selSpread.sellVenue]} target={{ venue: selSpread.sellVenue, symbol: selSpread.sellSymbol, kind: selSpread.kind, keyId: legKey[selSpread.sellVenue] }} />
+            </div>
+          )}
+          {legsShown && selSpread && (
+            <LegBooks id={selSpread.id} legs={{
+              buy: { venue: selSpread.buyVenue, symbol: selSpread.buySymbol, kind: selSpread.kind, base: selSpread.base },
+              sell: { venue: selSpread.sellVenue, symbol: selSpread.sellSymbol, kind: selSpread.kind, base: selSpread.base },
+            }} books={books} tapes={tapes} orders={orders} positions={positions} keys={keys} legKey={legKey}
+              onKey={(venue, id) => setLegKey((m) => ({ ...m, [venue]: id }))} amount={quote} onAmount={setQuote} postOnly={legPost} coin={coinRows}
+              closing={closing} onPlace={placeLeg} onCancel={cancelOrder} onAmend={amendOrder} onClose={closePos} />
+          )}
           <div className="pair-hist">
             <div className="pair-hist-cap">
               {selPair && zPoints && zPoints.length ? (
@@ -1639,189 +1764,118 @@ export function App() {
                 EMA 200
               </button>
             </div>
-            <SpreadChart points={tab === "pairs" ? zPoints : null} ema={histEma} onOlder={askOlderZ} />
+            {/* FV-15: без выбранной пары окно не рисует пустые оси — прячем, не размонтируя график */}
+            <div className="pair-hist-body" style={{ visibility: selPair && zPoints?.length ? "visible" : "hidden" }}>
+              <SpreadChart points={tab === "pairs" ? zPoints : null} ema={histEma} onOlder={askOlderZ} />
+            </div>
           </div>
         </div>
-        <div className="split-x" onPointerDown={dragWidth} title={t("dragSplit")} />
-        <div className={`right ${liveSpread || selPair ? "has-charts" : ""}`} style={{ width: rightW }}>
+        {tab === "cross" && (
+        // V-08, V-09, V-11: панель связки как CoinPanel.qml окна — только на «Спредах»; графиков ног и стаканов нет
+        <aside className="right coin-panel">
+          {!liveSpread ? (
+            <div className="pick-how">
+              <b>{t("pickTitle")}</b>
+              <ol>
+                <li>{t("pickHow1")}</li>
+                <li>{t("pickHow2")}</li>
+                <li>{t("pickHow3")}</li>
+              </ol>
+            </div>
+          ) : (<>
           <div className="arb-banner">
             <div className="leg">
               <b>{t("weBuy")}</b>
               <strong className="pos">
-                {liveSpread ? <Venue id={liveSpread.buyVenue} /> : "—"}
+                <Venue id={liveSpread.buyVenue} />
                 {buyPx ? <span className="num">{buyPx}</span> : null}
               </strong>
             </div>
             <div className="midpct">
-              <b>{livePct == null ? "—" : `${livePct.toFixed(3)}%`}</b>
-              <span>{liveSpread ? `${liveSpread.base}/${liveSpread.quote} ${liveSpread.kind}` : t("noLink")}</span>
-              {liveSpread && leftBook && rightBook && (() => {
-                const pct = bookExecPct(leftBook.asks, rightBook.bids, quote);
-                return (
-                  <span className={pct == null ? "neg" : pct > 0 ? "pos" : "neg"}>
-                    {pct == null ? t("thinBook", { usd: String(quote) }) : `${t("onSize", { usd: String(quote) })} ${pct.toFixed(3)}%`}
-                  </span>
-                );
-              })()}
+              <b className={livePct == null ? "" : livePct > 0 ? "pos" : "neg"}>{livePct == null ? "—" : `${livePct.toFixed(3)}%`}</b>
+              <span>{`${liveSpread.base}/${liveSpread.quote} ${t(liveSpread.kind === "perp" ? "tFutTag" : "tSpotTag")}`}</span>
             </div>
             <div className="leg" style={{ textAlign: "right" }}>
               <b>{t("weSell")}</b>
               <strong className="neg">
                 {sellPx ? <span className="num">{sellPx}</span> : null}
-                {liveSpread ? <Venue id={liveSpread.sellVenue} /> : "—"}
+                <Venue id={liveSpread.sellVenue} />
               </strong>
             </div>
-            {liveSpread && (
-              <SpreadFacts row={liveSpread} livePct={livePct} map={fundByLeg} slip={settings?.slippagePct ?? 0} now={now} />
+          </div>
+          <SpreadFacts row={liveSpread} livePct={livePct} map={fundByLeg} slip={settings?.slippagePct ?? 0} now={now} />
+          <div className="pair-exec">
+            <NumField className="pair-usd" positive value={quote} onChange={setQuote} />
+            <span className="muted">{quoteCcy}</span>
+            <span className="seg" data-tip={t("tol")}>
+              {[0.1, 0.2, 0.5, 1].map((v) => (
+                <button key={v} type="button" className={v === tolPct ? "on" : ""} onClick={() => setTolPct(v)}>±{v}%</button>
+              ))}
+            </span>
+          </div>
+          <button type="button" className="pair-open" data-tip={t("openPairHint")} onClick={openPair}>
+            ⇄ {t("openPair", { usd: `${quote} ${quoteCcy}` })}
+          </button>
+          {/* «Стаканы ног» (блок под таблицей) и мейкер для их лимиток — как флажки CoinPanel.qml окна */}
+          <div className="t-flags lb-toggles">
+            <label className={`t-flag${legOn ? " on" : ""}`} data-tip={t("lbOnHint")}>
+              <input type="checkbox" checked={legOn} onChange={(e) => setLegOn(e.target.checked)} /> {t("lbOn")}
+            </label>
+            {legOn && (
+              <label className={`t-flag${legPost ? " on" : ""}`} data-tip={t("tPost")}>
+                <input type="checkbox" checked={legPost} onChange={(e) => setLegPost(e.target.checked)} /> {t("tPostShort")}
+              </label>
             )}
-            {liveSpread && (
-              <div className="pair-exec">
-                <button type="button" className="pair-open" title={t("openPairHint")} onClick={openPair}>
-                  ⇄ {t("openPair", { usd: `${quote} ${quoteCcy}` })}
-                </button>
-                <label title={t("tol")}>
-                  ±
-                  <select value={tolPct} onChange={(e) => setTolPct(Number(e.target.value))}>
-                    {[0.1, 0.2, 0.5, 1].map((v) => <option key={v} value={v}>{v}%</option>)}
-                  </select>
-                </label>
-              </div>
-            )}
-            {liveSpread && coinRows.length > 1 && (
-              <CoinStrip
-                rows={coinRows}
-                buyVenue={liveSpread.buyVenue}
-                sellVenue={liveSpread.sellVenue}
-                onPick={chooseLeg}
-              />
-            )}
-            {(orders.length > 0 || otherPos.length > 0) && (
-              <div className={`blotter${blotOpen ? "" : " closed"}`}>
-                <div className="blot-head">
-                  <button type="button" className="link" onClick={() => setBlotOpen(!blotOpen)} title={blotOpen ? t("blotHide") : t("blotShow")}>
-                    {blotOpen ? "▾" : "▸"} {t("blotOrders")} {orders.length} · {t("blotPos")} {otherPos.length}
-                  </button>
-                  <button type="button" className={`mini${sound ? " on" : ""}`} title={t(sound ? "soundOn" : "soundOff")} onClick={() => setSound(!sound)}>
-                    {sound ? "🔔" : "🔕"}
-                  </button>
-                </div>
-                {blotOpen && orders.length > 0 && <span className="muted">{t("blotOrders")}</span>}
-                {blotOpen && orders.map((row) => (
-                  <OrderEdit key={`${row.venue}|${row.id}`} row={row} onAmend={amendOrder} onCancel={cancelOrder} />
-                ))}
-                {blotOpen && otherPos.length > 0 && <span className="muted">{t("blotPos")}</span>}
-                {blotOpen && otherPos.map((row) => (
-                  <div className="blot-row" key={`${row.venue}|${row.symbol}|${row.side}`}>
-                    <b>{row.demo ? "demo" : "live"}</b>
-                    <Venue id={row.venue as VenueId} />
-                    <button type="button" className="link" title={t("chOpenChart")}
-                      onClick={() => openChart({ venue: row.venue as VenueId, symbol: row.symbol, kind: row.kind as MarketKind, base: row.symbol.split("/")[0] })}>
-                      {row.symbol}
-                    </button>
-                    <span className={row.side === "long" ? "pos" : "neg"}>{row.side}</span>
-                    <span>{row.size}</span>
-                    {row.entry != null && <span className="muted">@ {price(row.entry)}</span>}
-                    <PnlText row={row} book={books[`${row.venue}|${row.symbol}`]} />
-                    <CloseButtons row={row} busy={closing.has(`pos:${row.keyId}|${row.symbol}|${row.side}`)} onClose={closePos} />
+          </div>
+            {liveSpread && lastPair && (() => {
+              const r = lastPair;
+              const live = r.status === "open" || r.status === "partial";
+              const approx = r.legs.some((l) => l.exit?.outside);
+              return (
+                <div className={`last-pair${r.status === "partial" ? " warn" : ""}`}>
+                  <div className="lp-head">
+                    <b>{t("lpTitle")}</b>
+                    <span className={`jst ${r.status}`}>{t(JST_KEY[r.status as "open"] || "stOpen")}</span>
+                    <span className="muted">{jTime(r.ts, lang)}</span>
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
-          {(liveSpread || selPair) && (
-            <div className="minis-wrap" style={{ height: chartH }}>
-              {liveSpread ? (
-                <MiniCharts
-                  key="pct"
-                  id={liveSpread.id}
-                  kind={liveSpread.kind}
-                  buyVenue={liveSpread.buyVenue}
-                  sellVenue={liveSpread.sellVenue}
-                  buySymbol={liveSpread.buySymbol}
-                  sellSymbol={liveSpread.sellSymbol}
-                  spreadTitle={t("spreadMove")}
-                  buyTitle={VENUE_LABEL[liveSpread.buyVenue]}
-                  sellTitle={VENUE_LABEL[liveSpread.sellVenue]}
-                />
-              ) : selPair && (
-                <MiniCharts
-                  key="pair"
-                  id={selPair.id}
-                  kind="perp"
-                  initialTf="4h"
-                  buyVenue={selPair.yVenue}
-                  sellVenue={selPair.xVenue}
-                  buySymbol={selPair.ySymbol}
-                  sellSymbol={selPair.xSymbol}
-                  spreadTitle={t("spreadMove")}
-                  buyTitle={`${selPair.y} ${VENUE_LABEL[selPair.yVenue]}`}
-                  sellTitle={`${selPair.x} ${VENUE_LABEL[selPair.xVenue]}`}
-                />
-              )}
-              <button type="button" className="chart-grip" onPointerDown={dragCharts} title={t("dragCharts")} />
-            </div>
-          )}
-          <div className="books">
-            <div className="book buy" style={{ "--tape": `${tapeH}px` } as CSSProperties}>
-              <Book
-                book={leftBook}
-                role="buy"
-                venue={watch[0]?.venue}
-                symbol={watch[0]?.symbol}
-                kind={watch[0]?.kind}
-                updatedAt={now}
-                onPick={onPick}
-                quote={quote}
-                quoteCcy={quoteCcy}
-                onQuote={setQuote}
-                onCcy={setQuoteCcy}
-                freeUsdt={freeUsdt(keys, watch[0]?.venue)}
-                orders={orders}
-                onCancel={cancelOrder}
-                onAmend={amendOrder}
-                group={groups[`${watch[0]?.venue}|${watch[0]?.symbol}`] || 1}
-                onGroup={(n) => watch[0] && setGroup(`${watch[0].venue}|${watch[0].symbol}`, n)}
-              />
-              <BookPos rows={positions.filter(atBook(0))} book={leftBook} closing={closing} onClose={closePos} />
-              <Tape
-                trades={watch[0] ? tapes[`${watch[0].venue}|${watch[0].symbol}`] || [] : []}
-                title={t("buyTape")}
-                onDrag={dragTape}
-              />
-            </div>
-            <div className="book sell" style={{ "--tape": `${tapeH}px` } as CSSProperties}>
-              <Book
-                book={rightBook}
-                role="sell"
-                venue={watch[1]?.venue}
-                symbol={watch[1]?.symbol}
-                kind={watch[1]?.kind}
-                updatedAt={now}
-                onPick={onPick}
-                quote={quote}
-                quoteCcy={quoteCcy}
-                onQuote={setQuote}
-                onCcy={setQuoteCcy}
-                freeUsdt={freeUsdt(keys, watch[1]?.venue)}
-                orders={orders}
-                onCancel={cancelOrder}
-                onAmend={amendOrder}
-                group={groups[`${watch[1]?.venue}|${watch[1]?.symbol}`] || 1}
-                onGroup={(n) => watch[1] && setGroup(`${watch[1].venue}|${watch[1].symbol}`, n)}
-              />
-              <BookPos rows={positions.filter(atBook(1))} book={rightBook} closing={closing} onClose={closePos} />
-              <Tape
-                trades={watch[1] ? tapes[`${watch[1].venue}|${watch[1].symbol}`] || [] : []}
-                title={t("sellTape")}
-                onDrag={dragTape}
-              />
-            </div>
-          </div>
-        </div>
+                  {r.legs.map((l) => (
+                    <div key={l.role} className={l.error ? "neg" : ""} data-tip={l.error || ""}>
+                      <Venue id={l.venue} /> {l.side} {l.filled.toPrecision(4)}{l.avg ? ` @ ${price(l.avg)}` : ""}
+                      {live && legGone(r, l) && <span className="gone" data-tip={t("jGoneHint")}> · {t("jGone")}</span>}
+                    </div>
+                  ))}
+                  <div className="lp-nums">
+                    <span>{t("lpEntry", { got: r.entrySpreadPct == null ? "—" : `${r.entrySpreadPct.toFixed(3)}%`, want: `${liveSpread.spreadPct.toFixed(3)}%` })}</span>
+                    <span className={r.pnl == null ? "muted" : r.pnl >= 0 ? "pos" : "neg"}>
+                      PnL {r.pnl == null ? "—" : `${approx ? "≈ " : ""}${r.pnl >= 0 ? "+" : ""}${r.pnl.toFixed(2)}`}
+                    </span>
+                  </div>
+                  <div className="lp-acts">
+                    {r.status === "partial" && (
+                      <>
+                        <button type="button" className="mini buy" data-tip={t("jChaseHint")} onClick={() => pairAct(r, "pair_fix", "chase")}>{t("jChase")}</button>
+                        <button type="button" className="mini" data-tip={t("jUnwindHint")} onClick={() => pairAct(r, "pair_fix", "unwind")}>{t("jUnwind")}</button>
+                      </>
+                    )}
+                    {live && (
+                      <button type="button" className="mini sell" data-tip={t("jCloseHint")} disabled={closing.has(`pair:${r.id}`)} onClick={() => pairAct(r, "pair_close")}>
+                        {closing.has(`pair:${r.id}`) ? "…" : t("jClose")}
+                      </button>
+                    )}
+                    <button type="button" className="link" onClick={() => setTab("journal")}>{t("lpAll")}</button>
+                  </div>
+                </div>
+              );
+            })()}
+          <div className="coin-head">{t("coinAll")}</div>
+          <CoinList rows={coinRows} buyVenue={liveSpread.buyVenue} sellVenue={liveSpread.sellVenue} onPick={chooseLeg} />
+          </>)}
+        </aside>
+        )}
       </div>
       )}
 
-      {(notice || ticket) && (
+      {notice && (
         <div className="toast" role="status">
           <span className="toast-mark warn">
             <svg viewBox="0 0 24 24" aria-hidden>
@@ -1829,24 +1883,35 @@ export function App() {
               <path d="M12 16.2h.01" />
             </svg>
           </span>
-          <span>{notice ? srvText(notice, lang) : toastText}</span>
+          <span>{srvText(notice, lang)}</span>
         </div>
       )}
+      {/* V-12: слева — что видно на вкладке, как строка состояния окна; справа то, чего у окна нет:
+          предупреждение о риске (коротко, полностью — в подсказке), пароль и версия */}
       <footer className="foot">
-        <span>{t("pairsLabel")} {researchText(research, t)}</span>
-        <span>{t("spreadsLabel")} {spreads.length}</span>
-        <Updates />
+        <span className="foot-st">{
+          tab === "cross" ? (spreads.length || spreadTotal ? `${shownSpreads.length} / ${spreadTotal} ${t("rows")}` : t("connecting"))
+          : tab === "pairs" ? `${pairRows.length} ${t("rows")} · ${researchText(research, t)}`
+          : tab === "funding" ? `${fundRows.length} ${t("rows")}`
+          : tab === "alerts" ? `${alerts.filter((a) => !filters.alertKind || a.kind === filters.alertKind).length} ${t("rows")}`
+          : tab === "journal" ? t("stPairs", { n: jrows.length, m: jrows.filter((r) => r.status === "open" || r.status === "partial").length })
+          : tab === "bots" ? (bots ? t("stBots", bots) : "")
+          : tab === "chart" || tab === "trade" ? `${chartTarget.symbol} · ${candleN} ${t("candles")}`
+          : tab === "portfolio" || tab === "diary" ? foot
+          : ""
+        }</span>
+        <span className="risk" data-tip={t("riskText")}>{t("riskText")}</span>
         <Logout />
-        <span className="risk">
-          {t("riskText")}
-        </span>
+        <Updates />
       </footer>
 
     </div>
   );
 }
 
-function CoinStrip({ rows, buyVenue, sellVenue, onPick }: {
+// «На всех биржах» как в окне (CoinPanel.qml): строка — биржа, ask (купить здесь), bid (продать здесь); лучшие подсвечены.
+// Клик по цене — сменить ногу связки (только в вебе).
+function CoinList({ rows, buyVenue, sellVenue, onPick }: {
   rows: CoinRow[];
   buyVenue: string;
   sellVenue: string;
@@ -1857,36 +1922,38 @@ function CoinStrip({ rows, buyVenue, sellVenue, onPick }: {
   const minAsk = Math.min(...same.map((r) => r.ask));
   const maxBid = Math.max(...same.map((r) => r.bid));
   return (
-    <div className="coin-strip">
-      <span className="muted">{t("coinAll")}</span>
+    <div className="coin-list">
       {rows.map((r) => (
         <div
           key={r.venue}
-          className={`coin-v ${r.venue === buyVenue ? "is-buy" : ""} ${r.venue === sellVenue ? "is-sell" : ""} ${r.ageSec > 10 ? "stale" : ""} ${r.odd ? "odd" : ""}`}
-          title={`${VENUE_LABEL[r.venue] || r.venue} · ${r.ws ? "WS" : "REST"} · ${r.ageSec}s · ${money(r.volumeUsd)}${r.odd ? `\n${t("oddCoin")}` : ""}`}
+          className={`coin-row ${r.venue === buyVenue ? "is-buy" : ""} ${r.venue === sellVenue ? "is-sell" : ""} ${r.ageSec > 10 || r.odd ? "stale" : ""}`}
+          data-tip={`${VENUE_LABEL[r.venue] || r.venue} · ${r.ws ? "WS" : "REST"} · ${r.ageSec}s · ${money(r.volumeUsd)}${r.odd ? `\n${t("oddCoin")}` : ""}`}
         >
           <Venue id={r.venue} />
-          <button
-            type="button"
-            className={`px ask ${r.ask === minAsk ? "best" : ""}`}
-            disabled={r.venue === sellVenue}
-            title={r.venue === sellVenue ? t("sameVenue") : t("buyHere")}
-            onClick={() => onPick("buy", r)}
-          >
-            {price(r.ask)}
+          <button type="button" className={`px ask ${r.ask === minAsk ? "best" : ""}`} disabled={r.venue === sellVenue}
+            data-tip={r.venue === sellVenue ? t("sameVenue") : t("buyHere")} onClick={() => onPick("buy", r)}>
+            {px10(r.ask)}
           </button>
-          <button
-            type="button"
-            className={`px bid ${r.bid === maxBid ? "best" : ""}`}
-            disabled={r.venue === buyVenue}
-            title={r.venue === buyVenue ? t("sameVenue") : t("sellHere")}
-            onClick={() => onPick("sell", r)}
-          >
-            {price(r.bid)}
+          <button type="button" className={`px bid ${r.bid === maxBid ? "best" : ""}`} disabled={r.venue === buyVenue}
+            data-tip={r.venue === buyVenue ? t("sameVenue") : t("sellHere")} onClick={() => onPick("sell", r)}>
+            {px10(r.bid)}
           </button>
         </div>
       ))}
     </div>
+  );
+}
+
+/** Число своим текстом: «1.» и «0,5» набираются, показывается с точкой, как в окне (V-20); наружу — число. */
+function NumField({ value, onChange, positive, className }: { value: number; onChange: (n: number) => void; positive?: boolean; className?: string }) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => { if (Number(text.replace(",", ".")) !== value) setText(String(value)); }, [value]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <input className={className} inputMode="decimal" value={text} onChange={(e) => {
+      setText(e.target.value);
+      const n = Number(e.target.value.replace(",", "."));
+      if (e.target.value.trim() && Number.isFinite(n) && (positive ? n > 0 : n >= 0)) onChange(n);
+    }} />
   );
 }
 
@@ -1902,6 +1969,24 @@ function SettingsSheet({
   const { t } = useI18n();
   const [s, setS] = useState(value);
   const [test, setTest] = useState("");
+  // R9: как в окне (SettingsDrop.qml) — пороги ботов проверяем до отправки, вне пределов форма не закрывается
+  const save = async () => {
+    const bad = Object.entries(s.botLimits || {}).some(([k, [lo, hi]]) => {
+      const v = s[k as keyof Settings] as number;
+      return !(v >= lo && v <= hi);
+    });
+    if (bad) {
+      setTest(t("botLimitErr"));
+      return false;
+    }
+    try {
+      await onSave(s);
+      return true;
+    } catch (e) {
+      setTest((e as Error).message);
+      return false;
+    }
+  };
   return (
     <div className="tg-drop">
       <div className="tg-head">
@@ -1922,77 +2007,113 @@ function SettingsSheet({
       <div className="row2">
         <label className="field">
           <span>{t("spreadMin")}</span>
-          <input type="number" value={s.minSpreadPct} onChange={(e) => setS({ ...s, minSpreadPct: Number(e.target.value) })} />
+          <NumField value={s.minSpreadPct} onChange={(v) => setS({ ...s, minSpreadPct: v })} />
         </label>
         <label className="field">
           <span>{t("widen")}</span>
-          <input type="number" value={s.velocityPct} onChange={(e) => setS({ ...s, velocityPct: Number(e.target.value) })} />
+          <NumField value={s.velocityPct} onChange={(v) => setS({ ...s, velocityPct: v })} />
         </label>
       </div>
       <div className="row2">
         <label className="field">
           <span>{t("windowSec")}</span>
-          <input type="number" value={s.velocityWindowSec} onChange={(e) => setS({ ...s, velocityWindowSec: Number(e.target.value) })} />
+          <NumField value={s.velocityWindowSec} onChange={(v) => setS({ ...s, velocityWindowSec: v })} />
         </label>
         <label className="field">
           <span>{t("cooldown")}</span>
-          <input type="number" value={s.cooldownSec} onChange={(e) => setS({ ...s, cooldownSec: Number(e.target.value) })} />
+          <NumField value={s.cooldownSec} onChange={(v) => setS({ ...s, cooldownSec: v })} />
         </label>
       </div>
       <div className="row2">
         <label className="field">
           <span>{t("minVol")}</span>
-          <input type="number" value={s.minVolumeUsd} onChange={(e) => setS({ ...s, minVolumeUsd: Number(e.target.value) })} />
+          <NumField value={s.minVolumeUsd} onChange={(v) => setS({ ...s, minVolumeUsd: v })} />
         </label>
         <label className="field">
           <span>{t("fundingPct")}</span>
-          <input type="number" value={s.minFundingPct} onChange={(e) => setS({ ...s, minFundingPct: Number(e.target.value) })} />
+          <NumField value={s.minFundingPct} onChange={(v) => setS({ ...s, minFundingPct: v })} />
         </label>
       </div>
       <div className="row2">
         <label className="field">
           <span>{t("tgMax")}</span>
-          <input type="number" value={s.tgMaxPerMin} onChange={(e) => setS({ ...s, tgMaxPerMin: Number(e.target.value) })} />
+          <NumField value={s.tgMaxPerMin} onChange={(v) => setS({ ...s, tgMaxPerMin: v })} />
         </label>
         <label className="field">
           <span>{t("quoteAge")}</span>
-          <input type="number" value={s.maxQuoteAgeSec} onChange={(e) => setS({ ...s, maxQuoteAgeSec: Number(e.target.value) })} />
+          <NumField value={s.maxQuoteAgeSec} onChange={(v) => setS({ ...s, maxQuoteAgeSec: v })} />
         </label>
       </div>
       <div className="row2">
         <label className="field">
           <span>{t("slippage")}</span>
-          <input type="number" step="0.01" value={s.slippagePct} onChange={(e) => setS({ ...s, slippagePct: Number(e.target.value) })} />
+          <NumField value={s.slippagePct} onChange={(v) => setS({ ...s, slippagePct: v })} />
         </label>
         <label className="field">
           <span>{t("sizeUsd")}</span>
-          <input type="number" value={s.sizeUsd} onChange={(e) => setS({ ...s, sizeUsd: Number(e.target.value) })} />
+          <NumField value={s.sizeUsd} onChange={(v) => setS({ ...s, sizeUsd: v })} />
         </label>
       </div>
       <div className="row2">
         <label className="field">
           <span>{t("watchNet")}</span>
-          <input type="number" step="0.05" value={s.watchNetPct} onChange={(e) => setS({ ...s, watchNetPct: Number(e.target.value) })} />
+          <NumField value={s.watchNetPct} onChange={(v) => setS({ ...s, watchNetPct: v })} />
+        </label>
+        <label className="field">
+          <span>{t("liqAlert")}</span>
+          <NumField value={s.liqAlertPct} onChange={(v) => setS({ ...s, liqAlertPct: v })} />
         </label>
       </div>
-      <div className="tg-actions">
+      {Bots && <><div className="row2">
+        <label className="field">
+          <span>{t("botMinVol")}</span>
+          <NumField value={s.botMinVolumeUsd} onChange={(v) => setS({ ...s, botMinVolumeUsd: v })} />
+        </label>
+        <label className="field">
+          <span>{t("botBand")}</span>
+          <NumField value={s.botPriceBandPct} onChange={(v) => setS({ ...s, botPriceBandPct: v })} />
+        </label>
+      </div>
+      <p className="tg-note">{t("botLimitsTip")}</p></>}
+      {/* V-20: как в окне (SettingsDrop.qml) — автообновление ядра и bytx */}
+      <Seg label={t("autoUpdate")} value={s.autoUpdate || "on"} options={[["on", t("updOn")], ["notify", t("updNotify")], ["off", t("updOff")]]}
+        onChange={(autoUpdate) => setS({ ...s, autoUpdate })} />
+      {/* R1: как в окне (SettingsDrop.qml) — Python-роботы только в режиме разработчика, ядро проверяет само */}
+      {Bots && <label className="flt-check">
+        <input type="checkbox" checked={s.robotsDev === true} onChange={(e) => setS({ ...s, robotsDev: e.target.checked })} />
+        <span>{t("robotsDev")}</span>
+      </label>}
+      {Bots && <p className="tg-note dev-warn">{t("robotsDevWarn")}</p>}
+      {Hooks && <Hooks />}
+      <div className="tg-actions drop-foot">
         <button
           type="button"
           className="ghost"
           onClick={async () => {
-            await onSave(s);
+            if (!(await save())) return;
             const r = await fetch("/api/telegram/test", { method: "POST" }).then((x) => x.json());
             setTest(r.ok ? t("sent") : r.error || t("error"));
           }}
         >
           {t("test")}
         </button>
+        {/* TG-1: как в окне (SettingsDrop.qml) — chat id привязывается только кодом из ядра */}
+        <button
+          type="button"
+          className="ghost"
+          onClick={async () => {
+            if (!(await save())) return;
+            const r = await fetch("/api/telegram/link", { method: "POST" }).then((x) => x.json());
+            setTest(r.code ? t("tgLinkHint").replace("{code}", r.code) : t("error"));
+          }}
+        >
+          {t("tgLink")}
+        </button>
         <button
           type="button"
           className="save"
           onClick={async () => {
-            await onSave(s);
-            onClose();
+            if (await save()) onClose();
           }}
         >
           {t("save")}

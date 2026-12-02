@@ -1,6 +1,8 @@
 """Telegram как в bytx examples/06_telegram_alerts.py — aiohttp, свой бот."""
 from __future__ import annotations
 
+import hmac
+import secrets
 import time
 
 import aiohttp
@@ -11,6 +13,31 @@ _sent: dict[str, float] = {}
 _offset = 0
 _window: list[float] = []
 _dropped = 0
+# TG-1: chat id меняется только по одноразовому коду из ArbDesk (кнопка «Привязать Telegram»); код — в памяти ядра,
+# действует один (новый заменяет прежний), CODE_TTL секунд
+CODE_TTL = 600
+CODE_ABC = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+_codes: dict[str, float] = {}
+
+
+def new_code() -> dict:
+    code = "".join(secrets.choice(CODE_ABC) for _ in range(8))
+    _codes.clear()
+    _codes[code] = time.time() + CODE_TTL
+    return {"code": code, "ttl": CODE_TTL}
+
+
+def _take_code(text: str) -> bool:
+    """Верный, неиспользованный и непросроченный код — True (и код погашен)."""
+    got = text.split(maxsplit=1)[1].strip().upper() if len(text.split(maxsplit=1)) == 2 else ""
+    now = time.time()
+    for code, until in list(_codes.items()):
+        if until < now:
+            _codes.pop(code)
+        elif got and hmac.compare_digest(got, code):
+            _codes.pop(code)
+            return True
+    return False
 
 
 def take_slot(limit: int, now: float | None = None) -> bool:
@@ -43,7 +70,7 @@ async def _api(method: str, body: dict | None = None) -> dict | None:
 async def send(text: str) -> str | None:
     chat = settings.get()["telegramChatId"]
     if not chat:
-        return "нет chat id — напишите /start боту"
+        return "нет chat id — привяжите Telegram в настройках"
     r = await _api("sendMessage", {"chat_id": chat, "text": text, "disable_web_page_preview": True})
     if not r or not r.get("ok"):
         return (r or {}).get("description", "ошибка telegram")
@@ -63,6 +90,10 @@ async def poll_bot() -> None:
         text = msg.get("text") or ""
         chat = (msg.get("chat") or {}).get("id")
         if chat and text.startswith("/start"):
+            if not _take_code(text):  # без кода, чужой, просроченный — chat id не меняется
+                await _api("sendMessage", {"chat_id": chat, "text": "Откройте ArbDesk → Telegram → «Привязать Telegram» "
+                                           "и отправьте сюда /start с кодом."})
+                continue
             settings.save({"telegramChatId": str(chat)})
             await _api("sendMessage", {
                 "chat_id": chat,

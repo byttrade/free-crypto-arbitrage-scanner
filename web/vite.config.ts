@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
@@ -11,6 +12,14 @@ export default defineConfig({
   build: {
     outDir: path.join(dir, "..", "arbdesk", "web"),
     emptyOutDir: true,
+    // lab.html — лаборатория конструктора (B6): та же страница в вебе и в окне (QtWebEngine)
+    // sw — service worker PWA (G6): лежит в корне (/sw.js), чтобы его область была весь сайт
+    rollupOptions: {
+      // lab.html — только в Pro: в публичной сборке файла нет
+      input: { main: path.join(dir, "index.html"), ...(fs.existsSync(path.join(dir, "lab.html")) ? { lab: path.join(dir, "lab.html") } : {}),
+        sw: path.join(dir, "src", "sw.ts") },
+      output: { entryFileNames: (c) => (c.name === "sw" ? "sw.js" : "assets/[name]-[hash].js") },
+    },
   },
   server: {
     port: 5173,

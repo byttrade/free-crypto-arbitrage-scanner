@@ -28,11 +28,14 @@ classifiers = [
 ]
 # bytx: <0.3 — несовместимый bytx сначала проверяется и выпускается новой версией панели.
 dependencies = [
-    "bytx[ws]>=0.2.6,<0.3",
+    "bytx[ws]==0.2.12",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.32",
     "aiohttp>=3.9",
     "cryptography>=43",
+    "numpy>=1.26",  # индикаторы графика (arbdesk/studies.py)
+    "orjson>=3.10",  # пакеты ядра в окно/браузер; ccxt берёт его сам для ответов бирж (PERF P1)
+    "uvloop>=0.19; sys_platform != 'win32'",  # цикл событий ядра; под Windows его нет — asyncio
 ]
 
 [project.optional-dependencies]
@@ -48,11 +51,11 @@ Issues = "https://github.com/byttrade/free-crypto-arbitrage-scanner/issues"
 arbdesk = "arbdesk.__main__:main"
 free-crypto-arbitrage-scanner = "arbdesk.__main__:main"
 
-[tool.setuptools]
-packages = ["arbdesk"]
+[tool.setuptools.packages.find]
+include = ["arbdesk*"]  # с подпакетом flow
 
 [tool.setuptools.dynamic]
 version = { attr = "arbdesk.__version__" }
 
 [tool.setuptools.package-data]
-arbdesk = ["web/*", "web/**/*"]
+arbdesk = ["web/*", "web/**/*", "i18n/*.json", "rates.json"]

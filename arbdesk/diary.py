@@ -143,7 +143,7 @@ def clean(raw: dict) -> dict:
         "tags": [_text(x, 24) for x in (raw.get("tags") or [])[:10] if _text(x, 24)]
         if isinstance(raw.get("tags"), list) else [x.strip()[:24] for x in str(raw.get("tags") or "").split(",") if x.strip()][:10],
         "note": _text(raw.get("note"), 2000),
-        "source": raw.get("source") if raw.get("source") in ("manual", "csv") else "manual",
+        "source": raw.get("source") if raw.get("source") in ("manual", "csv", "api") else "manual",
     }
     if t["closedAt"] is not None and t["exit"] is None and t["pnl"] is None:
         raise ValueError("закрытой сделке нужна цена выхода (exit) или итог (pnl)")
@@ -198,7 +198,8 @@ def _pair_trades() -> list[dict]:
             "venue": f"{legs['buy']['venue']}→{legs['sell']['venue']}", "base": row["base"], "quote": row["quote"],
             "market": row["kind"], "side": "long", "qty": min(p["qtyBuy"], p["qtySell"]),
             "entry": legs["buy"].get("avg") or 0, "exit": (legs["buy"].get("exit") or {}).get("avg"),
-            "fees": p["fees"], "funding": 0.0, "pnl": p["pnl"], "leverage": None, "strategy": "spread",
+            "fees": p["fees"], "funding": p["funding"], "pnl": p["pnl"], "leverage": None,
+            "strategy": "funding" if row.get("fund") else "spread",
             "tags": (["demo"] if all(leg.get("demo") for leg in row["legs"]) else [])
             + (["approx"] if any((leg.get("exit") or {}).get("outside") for leg in row["legs"]) else []),
             "note": "exit ≈ market: closed outside ArbDesk" if any((leg.get("exit") or {}).get("outside") for leg in row["legs"]) else "",
@@ -228,6 +229,32 @@ def upsert(raw: dict) -> dict:
         rows[i] = t
     _save()
     return t
+
+
+def merge_api(rows: list[dict]) -> tuple[int, int]:
+    """История с бирж (history.py): та же позиция (id) обновляется, новая добавляется; ручные правки заметки,
+    стратегии и тегов при повторной загрузке сохраняются. → (добавлено, обновлено)."""
+    have = {t["id"]: k for k, t in enumerate(trades())}
+    added = updated = 0
+    for raw in rows:
+        t = clean(raw)
+        k = have.get(t["id"])
+        if k is None:
+            if len(trades()) >= MAX_TRADES:
+                break
+            trades().append(t)
+            have[t["id"]] = len(trades()) - 1
+            added += 1
+        else:
+            old = trades()[k]
+            keep = {f: old[f] for f in ("strategy", "note") if old.get(f)}
+            keep["tags"] = sorted(set(old.get("tags") or []) | set(t["tags"]))
+            if {**t, **keep} != old:
+                trades()[k] = {**t, **keep}
+                updated += 1
+    if added or updated:
+        _save()
+    return added, updated
 
 
 def delete(tid: str) -> bool:
@@ -332,8 +359,6 @@ def export_csv(rows: list[dict]) -> str:
     return buf.getvalue()
 
 
-# ---------- отчёт ----------
-
 def _day(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d")
 
@@ -345,6 +370,17 @@ def _group(rows: list[tuple[dict, float]], key) -> list[dict]:
     out = [{"key": k, "pnl": sum(v), "count": len(v), "winRate": sum(x > 0 for x in v) / len(v) * 100}
            for k, v in acc.items()]
     return sorted(out, key=lambda r: -r["pnl"])
+
+
+def parse_filter(q: dict) -> dict:
+    """Фильтр из запроса клиента (не доверенный): строки обрезаны, даты — целые мс или None."""
+    f = {k: str(q.get(k) or "")[:32] for k in ("strategy", "venue", "market", "base")}
+    for k in ("from", "to"):
+        try:
+            f[k] = int(q.get(k) or 0) or None
+        except (TypeError, ValueError):
+            f[k] = None
+    return f
 
 
 def select(rows: list[dict], f: dict) -> list[dict]:

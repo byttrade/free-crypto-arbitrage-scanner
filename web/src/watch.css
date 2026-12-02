@@ -1,0 +1,44 @@
+/* Обзор рынка (MarketWatch.tsx) и палитра команд (Palette.tsx) */
+.wallet-drop.mw-drop { width: 560px; max-width: calc(100vw - 24px); font-size: 12px; }
+.mw-bar { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; }
+.mw-bar input { flex: 1; padding: 5px 8px; }
+.mw-lists { flex: 1; flex-wrap: wrap; }
+.mw-cols { font-size: 11px; padding: 0 6px 4px; }
+.mw-row {
+  display: grid; grid-template-columns: 96px 1fr 1fr 62px 62px 70px 44px; gap: 6px; align-items: center;
+  height: 36px; padding: 0 6px; border-radius: 7px; cursor: pointer;
+}
+.mw-row:hover, .mw-row:focus-visible { background: var(--panel-2); outline: none; }
+.mw-row .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.mw-name { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
+.mw-name b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mw-name .muted { font-size: 10px; }
+.mw-spark { width: 70px; height: 22px; }
+.mw-act { display: flex; visibility: hidden; }
+.mw-row:hover .mw-act, .mw-row:focus-within .mw-act { visibility: visible; }
+.mw-act .ghost { padding: 2px 4px; font-size: 14px; }
+.mw-spec-btn { margin-top: 8px; }
+.mw-spec { margin-top: 8px; display: grid; gap: 3px; }
+.mw-spec > b { font-size: 13px; margin-bottom: 4px; }
+.mw-spec-row { display: grid; grid-template-columns: 150px 1fr; gap: 8px; }
+.mw-spec-row .mono { font-family: var(--mono); overflow-wrap: anywhere; }
+
+.pal {
+  position: absolute; left: 50%; top: 80px; transform: translateX(-50%); width: 560px; max-width: calc(100vw - 32px);
+  padding: 10px; background: var(--panel); border: 1px solid var(--blue); border-radius: 14px;
+  box-shadow: 0 12px 40px var(--shadow-c);
+}
+.pal input { width: 100%; height: 38px; border-radius: 9px; padding: 0 12px; font-size: 15px; }
+.pal-list { margin-top: 8px; max-height: 380px; overflow: auto; }
+.pal-row {
+  display: flex; width: 100%; justify-content: space-between; align-items: center; height: 32px; padding: 0 10px;
+  border: 0; border-radius: 7px; background: transparent; text-align: left;
+}
+.pal-row:hover:not(:disabled) { transform: none; }
+.pal-row.on { background: var(--panel-2); }
+.pal-row kbd { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.hk-card { width: 480px; }
+.hk-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 2px 0; font-size: 13px; }
+.hk-row input { width: 140px; text-align: center; cursor: pointer; font-family: var(--mono); font-size: 12px; padding: 4px 6px; }
+.hk-row input:focus { border-color: var(--accent); outline: none; }
+.hk-card .neg { font-size: 12px; }

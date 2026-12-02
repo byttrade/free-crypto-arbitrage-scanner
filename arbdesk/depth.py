@@ -16,6 +16,7 @@ BOOK_TTL = 8.0
 TOP_ROWS = 40
 _books: dict[str, tuple[float, list, list]] = {}  # key → (время, asks, bids) как [(цена, размер)]
 _busy: set[str] = set()
+_jobs: set[asyncio.Task] = set()  # загрузки в пути: при остановке отменяются до закрытия клиентов бирж
 _sem = asyncio.Semaphore(8)
 
 
@@ -75,6 +76,14 @@ async def _load(venue: str, kind: str, symbol: str) -> None:
         _busy.discard(key)
 
 
+async def stop() -> None:
+    jobs = list(_jobs)
+    for t in jobs:
+        t.cancel()
+    if jobs:
+        await asyncio.wait(jobs, timeout=5)
+
+
 def refresh(rows: list[dict]) -> None:
     """Подгрузить устаревшие стаканы для верхних строк (фоном, не ждём)."""
     now = time.time()
@@ -82,7 +91,9 @@ def refresh(rows: list[dict]) -> None:
         for venue, symbol in ((r["buyVenue"], r["buySymbol"]), (r["sellVenue"], r["sellSymbol"])):
             hit = _books.get(_key(venue, r["kind"], symbol))
             if not hit or now - hit[0] > BOOK_TTL:
-                asyncio.create_task(_load(venue, r["kind"], symbol))
+                t = asyncio.create_task(_load(venue, r["kind"], symbol))
+                _jobs.add(t)
+                t.add_done_callback(_jobs.discard)
     for key, (at, _a, _b) in list(_books.items()):
         if now - at > 120:
             _books.pop(key, None)

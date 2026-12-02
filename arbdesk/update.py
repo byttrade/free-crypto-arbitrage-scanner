@@ -1,6 +1,6 @@
 """Auto-update of bytx and of ArbDesk itself, without touching open positions.
 
-The same scheme as in free-crypto-trading-bot (trend4h/update.py), extended to this package:
+The same scheme as in free-crypto-trading-bot, extended to this package:
 once a day the PyPI index is asked; the newest version inside the allowed range is installed into this environment,
 verified in a separate process (files against the wheel RECORD, imports, an exchange object without network,
 broker attribution sources), and the server restarts itself in the same process (os.execv).
@@ -48,7 +48,7 @@ def parse(version: str):
 
 # name -> (lowest allowed, upper bound exclusive). bytx: same range as in pyproject.toml.
 # ArbDesk: any newer 0.x; a 1.0 is announced, not installed.
-RANGES = {"bytx": ((0, 2, 6), (0, 3)), DIST: (parse(__version__) or (0,), (1,))}
+RANGES = {"bytx": ((0, 2, 11), (0, 3)), DIST: (parse(__version__) or (0,), (1,))}
 
 
 def pick(versions, low, below) -> tuple[str | None, str | None]:

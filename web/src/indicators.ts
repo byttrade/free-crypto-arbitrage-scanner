@@ -124,3 +124,23 @@ export function mergeLatest(bars: Bar[], fresh: Bar[]): Bar[] {
   const from = fresh[0].t;
   return [...bars.filter((b) => b.t < from), ...fresh];
 }
+
+/** Python format(v, ".{d}g") — значащие цифры без хвостовых нулей, экспонента как у Python. */
+function gfmt(v: number, d: number): string {
+  if (v === 0 || !Number.isFinite(v)) return String(v);
+  const e = Math.floor(Math.log10(Math.abs(Number(v.toPrecision(d)))));
+  if (e < -4 || e >= d) {
+    const [m, x] = v.toExponential(d - 1).split("e");
+    const n = Number(x);
+    return `${m.includes(".") ? m.replace(/\.?0+$/, "") : m}e${n < 0 ? "-" : "+"}${String(Math.abs(n)).padStart(2, "0")}`;
+  }
+  return String(Number(v.toPrecision(d)));
+}
+
+/** Значение индикатора в легенде коротко — как chart.num окна: 58.97, 9.6934, 533k, −1.2M. */
+export function legendNum(v: number, d = 5): string {
+  const a = Math.abs(v);
+  if (a >= 1e6) return `${gfmt(v / 1e6, 4)}M`;
+  if (a >= 1e4) return `${gfmt(v / 1e3, 4)}k`;
+  return gfmt(v, d);
+}

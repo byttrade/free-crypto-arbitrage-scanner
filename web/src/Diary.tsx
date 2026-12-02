@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode } from "react";
-import { useI18n } from "./i18n";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode, type RefObject } from "react";
+import { setFoot, useWs, wsSend } from "./bus";
+import { ask } from "./Confirm";
+import { fix, grp, srvText, useI18n } from "./i18n";
 
 // Дневник трейдера: сделки из ручного ввода, CSV и связок терминала + отчёт с инфографикой.
 // shortcut: суммы складываются без конвертации валют котировки (USDT/USDC/USD ≈ 1); для EUR/BTC-котировок нужен курс.
@@ -8,7 +10,7 @@ type Trade = {
   id: string; openedAt: number; closedAt: number | null; venue: string; base: string; quote: string;
   market: string; side: "long" | "short"; qty: number; entry: number; exit: number | null; fees: number;
   funding: number; pnl: number | null; leverage: number | null; strategy: string; tags: string[]; note: string;
-  source: "manual" | "csv" | "terminal"; pnlValue: number | null; open: boolean;
+  source: "manual" | "csv" | "terminal" | "api"; pnlValue: number | null; open: boolean;
 };
 type Group = { key: string; pnl: number; count: number; winRate?: number };
 type Kpi = {
@@ -27,6 +29,10 @@ type View = {
 };
 type Period = "7d" | "30d" | "90d" | "ytd" | "1y" | "all";
 type Flt = { period: Period; strategy: string; venue: string; market: string; base: string };
+
+// Koinly и 3-НДФЛ — Pro: в публичной сборке файла нет, кнопок тоже
+const { TaxExport } = import.meta.glob<Record<string, React.ComponentType<{ query: string; lang: "en" | "ru" }>>>(
+  "./TaxExport.tsx", { eager: true })["./TaxExport.tsx"] ?? {};
 
 const STRATEGIES = ["spread", "funding", "pairs", "trend", "breakout", "scalp", "swing", "news", "dca", "other"];
 const VENUES = ["binance", "bybit", "okx", "bitget", "kucoin", "gate", "mexc", "htx", "bingx", "hyperliquid", "blofin"];
@@ -85,11 +91,11 @@ const POS = "var(--bid)";
 const NEG = "var(--ask)";
 
 function num(n: number) {
-  return n.toLocaleString("en-US", { maximumSignificantDigits: 6, useGrouping: Math.abs(n) >= 1e5 });
+  return grp(n.toLocaleString("en-US", { maximumSignificantDigits: 6, useGrouping: Math.abs(n) >= 1e5 }));
 }
 function fmt(n: number | null | undefined, sign = true, digits = 2) {
   if (n == null || !Number.isFinite(n)) return "—";
-  const s = Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  const s = fix(Math.abs(n), digits);
   return `${n < 0 ? "−" : sign && n > 0 ? "+" : ""}${s}`;
 }
 function short(n: number) {
@@ -115,6 +121,18 @@ function periodFrom(p: Period): number | null {
 
 /* ---------- инфографика (SVG без библиотек) ---------- */
 
+function useWidth(ref: RefObject<Element | null>, fallback: number, shown: boolean) {
+  const [w, setW] = useState(fallback);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setW(Math.max(200, Math.round(el.getBoundingClientRect().width))));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref, shown]);
+  return w;
+}
+
 function Card({ title, children, wide, className = "" }: { title: string; children: ReactNode; wide?: boolean; className?: string }) {
   return (
     <section className={`dcard ${wide ? "wide" : ""} ${className}`}>
@@ -127,8 +145,8 @@ function Card({ title, children, wide, className = "" }: { title: string; childr
 function Equity({ points, empty }: { points: [number, number][]; empty: string }) {
   const [hover, setHover] = useState<number | null>(null);
   const ref = useRef<SVGSVGElement>(null);
-  if (points.length < 2) return <div className="dempty-chart">{empty}</div>;
-  const W = 900, H = 260, P = 34;
+  const W = useWidth(ref, 900, points.length >= 1), H = 260, P = 34;
+  if (points.length < 1) return <div className="dempty-chart">{empty}</div>; // V-23: высота 260 px, ширина — по карточке (как в окне), текст не растягивается
   const pts: [number, number][] = [[points[0][0] - 1, 0], ...points];
   const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
   const x0 = Math.min(...xs), x1 = Math.max(...xs);
@@ -147,7 +165,7 @@ function Equity({ points, empty }: { points: [number, number][]; empty: string }
     <svg
       ref={ref}
       viewBox={`0 0 ${W} ${H}`}
-      className="dchart"
+      className="dchart eq"
       onMouseLeave={() => setHover(null)}
       onMouseMove={(e) => {
         const r = ref.current!.getBoundingClientRect();
@@ -178,7 +196,7 @@ function Equity({ points, empty }: { points: [number, number][]; empty: string }
       {h && (
         <g>
           <line x1={X(h[0])} x2={X(h[0])} y1={8} y2={H - 28} className="cross" />
-          <circle cx={X(h[0])} cy={Y(h[1])} r="5" fill={color} stroke="#07090c" strokeWidth="2" />
+          <circle cx={X(h[0])} cy={Y(h[1])} r="5" fill={color} style={{ stroke: "var(--bg)" }} strokeWidth="2" />
           <g transform={`translate(${Math.min(X(h[0]) + 10, W - 150)} 14)`}>
             <rect width="140" height="40" rx="7" className="tip" />
             <text x="10" y="17" className="axis">{day(h[0])}</text>
@@ -210,7 +228,7 @@ function Calendar({ byDay, L, lang }: { byDay: Record<string, number>; L: L; lan
     if (key.endsWith("-01") || i === 0) months.push({ x: w, label: new Date(ms).toLocaleString(lang, { month: "short", timeZone: "UTC" }) });
     cells.push(
       <rect key={key} x={26 + w * 15} y={16 + d * 15} width="12" height="12" rx="3"
-        fill={v == null ? "#1a212b" : v >= 0 ? POS : NEG} fillOpacity={v == null ? 1 : a}>
+        style={{ fill: v == null ? "var(--ring)" : v >= 0 ? POS : NEG }} fillOpacity={v == null ? 1 : a}>
         <title>{`${key}: ${v == null ? "—" : fmt(v)}`}</title>
       </rect>,
     );
@@ -223,7 +241,7 @@ function Calendar({ byDay, L, lang }: { byDay: Record<string, number>; L: L; lan
       <g transform="translate(90 138)">
         <text x="-6" y="0" textAnchor="end" className="axis">{L.less}</text>
         {[1, 0.6, 0.3].map((o, i) => <rect key={`n${i}`} x={i * 12} y="-9" width="10" height="10" rx="2" fill={NEG} fillOpacity={o} />)}
-        <rect x="38" y="-9" width="10" height="10" rx="2" fill="#1a212b" />
+        <rect x="38" y="-9" width="10" height="10" rx="2" style={{ fill: "var(--ring)" }} />
         {[0.3, 0.6, 1].map((o, i) => <rect key={`p${i}`} x={50 + i * 12} y="-9" width="10" height="10" rx="2" fill={POS} fillOpacity={o} />)}
         <text x="92" y="0" className="axis">{L.more}</text>
       </g>
@@ -267,7 +285,7 @@ function HBars({ rows, limit = 8 }: { rows: Group[]; limit?: number }) {
   return (
     <div className="hbars">
       {list.map((r) => (
-        <div key={r.key} className="hbar" title={`${r.count} · win ${Math.round(r.winRate ?? 0)}%`}>
+        <div key={r.key} className="hbar" data-tip={`${r.count} · win ${Math.round(r.winRate ?? 0)}%`}>
           <span className="k">{r.key}</span>
           <span className="track">
             <span className="half neg">{r.pnl < 0 && <i style={{ width: `${(Math.abs(r.pnl) / max) * 100}%` }} />}</span>
@@ -418,14 +436,22 @@ function TradeForm({ init, L, onClose, onSaved }: { init: Form; L: L; onClose: (
 
 /* ---------- страница ---------- */
 
+type SyncReply = { sync?: { added: number; updated: number; keys: { venue: string; cut: number; issues: string[] }[] }; error?: string };
+
 export function Diary() {
-  const { lang } = useI18n();
+  const { lang, t: tr } = useI18n();
   const L = TXT[lang];
   const [flt, setFlt] = useState<Flt>({ period: "all", strategy: "", venue: "", market: "", base: "" });
   const [data, setData] = useState<View | null>(null);
   const [form, setForm] = useState<Form | null>(null);
   const [msg, setMsg] = useState<{ text: string; errors: string[] } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const [syncAsk, setSyncAsk] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [progress, setProgress] = useState("");
+  const footN = data?.trades.length ?? 0;
+  useEffect(() => setFoot(`${footN} ${tr("rows")}`), [footN, lang]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => setFoot(""), []);
 
   const query = useMemo(() => {
     const q = new URLSearchParams();
@@ -451,6 +477,32 @@ export function Diary() {
     if (fileRef.current) fileRef.current.value = "";
     load();
   };
+  // J1: сделки открытых ключей с бирж за период — ядро (arbdesk/history.py) по веб-сокету, как в программе
+  useWs("diary", (m: SyncReply & { op?: string }) => {
+    if (m.op === "diary_progress") {  // загрузка идёт минуты: ход «готово/всего символов», как в окне
+      const p = m as unknown as { done?: number; total?: number };
+      setSyncing(true);
+      setProgress(p.total ? `${p.done ?? 0}/${p.total}` : "");
+      return;
+    }
+    if (m.op !== "diary_sync") return;
+    setSyncing(false);
+    setProgress("");
+    if (m.error) {
+      setMsg({ text: srvText(m.error, lang), errors: [] });
+    } else if (m.sync) {
+      const errors = m.sync.keys.flatMap((k) => k.issues.map((i) => `${k.venue}: ${i}`));
+      const cut = m.sync.keys.reduce((n, k) => n + (k.cut || 0), 0);
+      if (cut) errors.push(tr("dSyncCut", { n: cut }));
+      setMsg({ text: tr("dSynced", { added: m.sync.added, updated: m.sync.updated }), errors });
+    }
+    load();
+  });
+  const sync = (days: number) => {
+    setSyncAsk(false);
+    const now = Date.now();
+    if (wsSend({ type: "diary_sync", since: now - days * 86_400_000, until: now })) setSyncing(true);
+  };
   const template = () => {
     const csv = "openedAt,closedAt,venue,base,quote,market,side,qty,entry,exit,fees,funding,pnl,leverage,strategy,tags,note\n"
       + "2026-11-03 09:30:00,2026-11-04 15:10:00,bybit,BTC,USDT,perp,long,0.05,90250,92100,4.6,-0.8,,3,trend,breakout,example\n";
@@ -461,7 +513,7 @@ export function Diary() {
     URL.revokeObjectURL(a.href);
   };
   const remove = async (t: Trade) => {
-    if (!window.confirm(`${L.delAsk}\n${t.base} ${t.side} ${t.qty}`)) return;
+    if (!await ask({ live: false, title: L.delAsk, text: `${t.base} ${t.side} ${t.qty}`, tone: "close", yes: L.del })) return;
     await fetch(`/api/diary/${encodeURIComponent(t.id)}`, { method: "DELETE" });
     load();
   };
@@ -480,11 +532,14 @@ export function Diary() {
         </div>
         <div className="dactions">
           <button type="button" className="save" onClick={() => setForm({ ...EMPTY, openedAt: localInput(Date.now()) })}>＋ {L.add}</button>
+          <button type="button" className="ghost" disabled={syncing} onClick={() => setSyncAsk(true)}>{syncing ? tr("dSyncing") + (progress ? ` ${progress}` : "") : `↓ ${tr("dSync")}`}</button>
           <button type="button" className="ghost" onClick={() => fileRef.current?.click()}>⇪ {L.importCsv}</button>
           <input ref={fileRef} type="file" accept=".csv,text/csv" hidden onChange={(e) => void onFile(e.target.files?.[0])} />
           <button type="button" className="ghost" onClick={template}>{L.template}</button>
-          <a className="ghost btn" href={`/api/diary/export.csv?${query}`}>⇩ {L.exportCsv}</a>
-          <button type="button" className="ghost" onClick={() => window.print()}>⎙ {L.print}</button>
+          {/* V-23: как в окне — экспорт и отчёт только когда есть сделки */}
+          {!empty && <a className="ghost btn" href={`/api/diary/export.csv?${query}`}>⇩ {L.exportCsv}</a>}
+          {!empty && TaxExport && <TaxExport query={query} lang={lang} />}
+          {!empty && <button type="button" className="ghost" onClick={() => window.print()}>⎙ {L.print}</button>}
         </div>
       </div>
 
@@ -493,6 +548,18 @@ export function Diary() {
         <span>{L.period}: {periodLabel}{flt.strategy ? ` · ${flt.strategy}` : ""}{flt.venue ? ` · ${flt.venue}` : ""}{flt.base ? ` · ${flt.base}` : ""}</span>
         <span>{L.generated}: {new Date().toLocaleString()}</span>
       </div>
+
+      {syncAsk && (
+        <div className="dmodal" onClick={() => setSyncAsk(false)}>
+          <div className="dsync" onClick={(e) => e.stopPropagation()}>
+            <p>{tr("dSyncAsk")}</p>
+            <footer>
+              <button type="button" className="ghost" onClick={() => setSyncAsk(false)}>{L.cancel}</button>
+              {[7, 30, 90].map((d) => <button key={d} type="button" className="save" onClick={() => sync(d)}>{d} {tr("dDays")}</button>)}
+            </footer>
+          </div>
+        </div>
+      )}
 
       {msg && (
         <div className="dmsg" onClick={() => setMsg(null)}>
@@ -503,11 +570,7 @@ export function Diary() {
 
       {empty ? (
         <div className="dempty">
-          <svg viewBox="0 0 120 80" className="dempty-art" aria-hidden>
-            <rect x="6" y="10" width="108" height="62" rx="10" className="ea-box" />
-            <path d="M18 58 L38 44 L54 50 L74 28 L90 36 L104 20" className="ea-line" />
-            <circle cx="104" cy="20" r="4" className="ea-dot" />
-          </svg>
+          <div className="dempty-art" aria-hidden>📈</div>
           <h3>{L.emptyTitle}</h3>
           <p className="muted">{L.emptyText}</p>
           <div className="dactions">
@@ -546,7 +609,7 @@ export function Diary() {
             <div className="kpis">
               <div className="kpi hero">
                 <span className="kl">{L.netPnl}</span>
-                <span className={`kv big ${cls(k.pnl)}`}>{fmt(k.pnl)}</span>
+                <span className={`kv ${cls(k.pnl)}`}>{fmt(k.pnl)}</span>
                 <Spark points={data!.report.equity} />
                 <span className="ks muted">{L.expectancy} {fmt(k.expectancy)} {L.perTrade}</span>
               </div>
@@ -595,10 +658,10 @@ export function Diary() {
               <Card title={L.byStrategy} className="s2"><HBars rows={data.report.byStrategy} /></Card>
               <Card title={L.byVenue} className="s2"><HBars rows={data.report.byVenue} /></Card>
               <Card title={L.byCoin} className="s2"><HBars rows={data.report.byCoin} limit={10} /></Card>
-              <Card title={L.byWeekday}>
+              <Card title={L.byWeekday} className="s2">
                 <Columns rows={[0, 1, 2, 3, 4, 5, 6].map((d) => data.report.byWeekday.find((g) => g.key === String(d)) || { key: String(d), pnl: 0, count: 0 })} label={(d) => L.wd[Number(d)]} width={300} />
               </Card>
-              <Card title={`${L.longShort} · ${L.byMarket}`}>
+              <Card title={`${L.longShort} · ${L.byMarket}`} wide>
                 <Split a={k?.longPnl ?? 0} b={k?.shortPnl ?? 0} la={L.long} lb={L.short} />
                 <HBars rows={data.report.byMarket} />
               </Card>
@@ -627,8 +690,8 @@ export function Diary() {
                       <td className="r">{t.open ? <span className="dopen">{L.open}</span> : t.exit == null ? "—" : num(t.exit)}</td>
                       <td className="r muted">{t.fees ? fmt(t.fees, false) : "—"}</td>
                       <td className={`r ${cls(t.pnlValue)}`}><b>{fmt(t.pnlValue)}</b>{t.open && t.pnlValue != null && <div className="muted small">{L.upnl}</div>}</td>
-                      <td>{t.strategy && <span className="dtag">{t.strategy}</span>}{t.tags.map((g) => <span key={g} className="dtag alt">{g}</span>)}{t.source !== "manual" && <span className="dsrc">{t.source === "terminal" ? L.fromTerminal : L.fromCsv}</span>}</td>
-                      <td className="dnote" title={t.note}>{t.note}</td>
+                      <td>{t.strategy && <span className="dtag">{t.strategy}</span>}{t.tags.map((g) => <span key={g} className="dtag alt">{g}</span>)}{t.source !== "manual" && <span className="dsrc">{t.source === "terminal" ? L.fromTerminal : t.source === "api" ? tr("dFromApi") : L.fromCsv}</span>}</td>
+                      <td className="dnote" data-tip={t.note}>{t.note}</td>
                       <td className="noprint acts">
                         {t.source !== "terminal" && (
                           <>

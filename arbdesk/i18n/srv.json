@@ -1,0 +1,1022 @@
+[
+ [
+  "исход ордера неизвестен — сверьте на бирже, повтор не отправлен",
+  "order outcome unknown — reconcile on the exchange; the order was not resent"
+ ],
+ [
+  "исход ордера неизвестен — проверьте на бирже, повтор не отправлен",
+  "order outcome unknown — check on the exchange; the order was not resent"
+ ],
+ [
+  "исход ордера неизвестен — сверьте на бирже и нажмите «продолжить»",
+  "order outcome unknown — reconcile on the exchange and press “Continue”"
+ ],
+ [
+  ") — сверьте на бирже и отметьте «сверено», повтор не отправлен",
+  ") — reconcile on the exchange and mark “Reconciled”; the order was not resent"
+ ],
+ [
+  "исход ордера неизвестен (",
+  "order outcome unknown ("
+ ],
+ [
+  "ключи закрыты: бот не запущен, оповещение принято",
+  "keys are locked: the bot is not started, the alert is accepted"
+ ],
+ [
+  "ключи закрыты: бот не остановлен, оповещение принято",
+  "keys are locked: the bot is not stopped, the alert is accepted"
+ ],
+ [
+  "оборот монеты для бота: допустимо от 1000000 до 1000000000000 USDT",
+  "bot coin volume: allowed from 1000000 to 1000000000000 USDT"
+ ],
+ [
+  "коридор цены бота: допустимо от 0.1 до 20 %",
+  "bot price band: allowed from 0.1 to 20 %"
+ ],
+ [
+  "на бумаге недоступно: плечо 1x, без TP/SL, стоп-входов и режима позиции",
+  "not available on paper: leverage 1x, no TP/SL, stop entries or position mode"
+ ],
+ [
+  "бумажного счёта нет — откройте его в «+ Ключ» → «Бумага»",
+  "no paper account — open it in “+ Key” → “Paper”"
+ ],
+ [
+  "баланс бумаги: от 0 до 1 млрд USDT",
+  "paper balance: from 0 to 1 bn USDT"
+ ],
+ [
+  "стоп-кран: позиций к закрытию ",
+  "kill switch: positions to close "
+ ],
+ [
+  ", ключей ",
+  ", keys "
+ ],
+ [
+  "; ошибок ",
+  "; errors "
+ ],
+ [
+  "Близко к ликвидации ",
+  "Close to liquidation "
+ ],
+ [
+  ": до ликвидации ",
+  ": to liquidation "
+ ],
+ [
+  "(цена ликвидации ",
+  "(liquidation price "
+ ],
+ [
+  "дневной стоп: результат дня ",
+  "daily stop: day result "
+ ],
+ [
+  ", предел −",
+  ", limit −"
+ ],
+ [
+  " — открытие до 00:00 UTC закрыто",
+  " — opening closed until 00:00 UTC"
+ ],
+ [
+  "убытков подряд: ",
+  "losses in a row: "
+ ],
+ [
+  " (предел ",
+  " (limit "
+ ],
+ [
+  ") — пауза до ",
+  ") — paused until "
+ ],
+ [
+  "предел позиции ",
+  "position cap "
+ ],
+ [
+  " USDT больше ",
+  " USDT above "
+ ],
+ [
+  "(с учётом своих лимиток)",
+  "(own resting orders included)"
+ ],
+ [
+  "предел номинала ключа: ",
+  "key notional cap: "
+ ],
+ [
+  "лимиты: ",
+  "limits: "
+ ],
+ [
+  "ключ не найден",
+  "key not found"
+ ],
+ [
+  ": нужно число",
+  ": a number is needed"
+ ],
+ [
+  ": число не меньше 0",
+  ": a number not below 0"
+ ],
+ [
+  "закрытой сделке нужна цена выхода (exit) или итог (pnl)",
+  "a closed trade needs an exit price or a PnL"
+ ],
+ [
+  "связки терминала меняются только в журнале связок",
+  "terminal pairs are changed only in the pair journal"
+ ],
+ [
+  "закрытие раньше открытия",
+  "close is earlier than open"
+ ],
+ [
+  "нет монеты (base или symbol)",
+  "no coin (base or symbol)"
+ ],
+ [
+  "side: long или short",
+  "side: long or short"
+ ],
+ [
+  "должно быть больше 0",
+  "must be greater than 0"
+ ],
+ [
+  "не понимаю дату",
+  "cannot read the date"
+ ],
+ [
+  "не число",
+  "not a number"
+ ],
+ [
+  "нет поля",
+  "missing field"
+ ],
+ [
+  "файл больше 5 МБ",
+  "file is larger than 5 MB"
+ ],
+ [
+  "в дневнике уже",
+  "the diary already has"
+ ],
+ [
+  "сделок",
+  "trades"
+ ],
+ [
+  "ожидается объект",
+  "an object is expected"
+ ],
+ [
+  "идёт обновление панели, ордера на минуту приостановлены — повторите после перезапуска",
+  "the panel is updating, orders are paused for a minute — retry after the restart"
+ ],
+ [
+  "статус ордера неизвестен",
+  "order status unknown"
+ ],
+ [
+  "сверяю с биржей — не повторяйте",
+  "checking with the exchange — do not resend"
+ ],
+ [
+  "статус неизвестен",
+  "status unknown"
+ ],
+ [
+  "на бирже несколько открытых ключей — выберите ключ",
+  "several keys are open on this exchange — pick one"
+ ],
+ [
+  "ключ ещё подключается или закрыт",
+  "the key is still connecting or closed"
+ ],
+ [
+  "live-ключ: нужно подтверждение",
+  "LIVE key: confirmation needed"
+ ],
+ [
+  "нужны сторона, цена и сумма",
+  "side, price and amount are required"
+ ],
+ [
+  "доля закрытия от 0 до 100%, для лимитки нужна цена",
+  "close share must be 0–100%, a limit close needs a price"
+ ],
+ [
+  "закрытие уже отправлено — дождитесь ответа",
+  "the close is already sent — wait for the answer"
+ ],
+ [
+  "меньше минимального лота биржи — закройте большую долю",
+  "below the exchange minimum lot — close a bigger share"
+ ],
+ [
+  "позиции на бирже уже нет",
+  "the position is already gone on the exchange"
+ ],
+ [
+  "позиции только на перпах",
+  "positions exist on perps only"
+ ],
+ [
+  "TP/SL только на позицию перпа",
+  "TP/SL is for a perp position only"
+ ],
+ [
+  "укажите цену TP или SL",
+  "enter a TP or SL price"
+ ],
+ [
+  "позиции нет",
+  "no position"
+ ],
+ [
+  "лимиткой",
+  "as a limit"
+ ],
+ [
+  "отправлено",
+  "sent"
+ ],
+ [
+  "закрытие",
+  "close"
+ ],
+ [
+  "TP снят",
+  "TP removed"
+ ],
+ [
+  "SL снят",
+  "SL removed"
+ ],
+ [
+  "лимитка изменена",
+  "limit order changed"
+ ],
+ [
+  "лимитка снята",
+  "limit order cancelled"
+ ],
+ [
+  "по связке уже идёт действие — дождитесь ответа",
+  "an action on this pair is in progress — wait for the answer"
+ ],
+ [
+  "связка отмечена закрытой, выход — по текущей цене",
+  "pair marked closed, exit at the current price"
+ ],
+ [
+  "связка убрана из журнала",
+  "pair removed from the journal"
+ ],
+ [
+  "связка уже закрыта",
+  "the pair is already closed"
+ ],
+ [
+  "связка закрыта",
+  "pair closed"
+ ],
+ [
+  "связка открыта",
+  "pair opened"
+ ],
+ [
+  "закрыто не полностью",
+  "not fully closed"
+ ],
+ [
+  "ни одна нога не исполнилась",
+  "no leg filled"
+ ],
+ [
+  "догоните или выровняйте",
+  "chase or unwind"
+ ],
+ [
+  "перекос закрыт",
+  "imbalance fixed"
+ ],
+ [
+  "перекоса нет",
+  "no imbalance"
+ ],
+ [
+  "перекос",
+  "imbalance"
+ ],
+ [
+  "осталось",
+  "left"
+ ],
+ [
+  "неизвестное действие",
+  "unknown action"
+ ],
+ [
+  "котировки устарели — дождитесь обновления",
+  "quotes are stale — wait for an update"
+ ],
+ [
+  "котировка устарела",
+  "quote is stale"
+ ],
+ [
+  "сумма меньше минимального лота одной из бирж",
+  "amount is below the minimum lot of one exchange"
+ ],
+ [
+  "сумма меньше",
+  "amount is below"
+ ],
+ [
+  "мало средств",
+  "not enough funds"
+ ],
+ [
+  "урезано до",
+  "reduced to"
+ ],
+ [
+  "свободно",
+  "free"
+ ],
+ [
+  "нет связи с биржей — проверьте сеть, сверяю с биржей",
+  "no connection to the exchange — check the network, checking with the exchange"
+ ],
+ [
+  "снят биржей — по этой цене он исполнился бы сразу",
+  "cancelled by the exchange — at this price it would have filled at once"
+ ],
+ [
+  "ключ не открыт: откройте ключи в «Ключах»",
+  "the key is not open: unlock it in Keys"
+ ],
+ [
+  "робот на этом ключе уже работает",
+  "a robot already runs on this key"
+ ],
+ [
+  "боевой ключ: задайте потолок суммарного объёма позиций робота",
+  "live key: set a cap on the robot's total position notional"
+ ],
+ [
+  "бэктест уже идёт",
+  "a backtest is already running"
+ ],
+ [
+  "бот на этой монете и ключе уже работает",
+  "a bot on this coin and key is already running"
+ ],
+ [
+  "бот: не задана монета",
+  "bot: no coin"
+ ],
+ [
+  "DCA: шорт — только на фьючерсах",
+  "DCA: short — futures only"
+ ],
+ [
+  "сетка: на споте — только long",
+  "grid: spot — long only"
+ ],
+ [
+  "сетка: нижняя граница должна быть ниже верхней и больше нуля",
+  "grid: the lower bound must be below the upper one and above zero"
+ ],
+ [
+  "меньше минимума биржи: увеличьте вложение или уменьшите число уровней",
+  "is below the exchange minimum: raise the investment or use fewer levels"
+ ],
+ [
+  "DCA: страховочных ордеров от 0 до",
+  "DCA: safety orders from 0 to"
+ ],
+ [
+  "DCA: последний страховочный ордер ниже нуля — уменьшите шаг или число ордеров",
+  "DCA: the last safety order is below zero — use a smaller step or fewer orders"
+ ],
+ [
+  "объём уровня",
+  "level size"
+ ],
+ [
+  "сетка: ключ в режиме хеджа — переключите позиции на односторонний режим на бирже",
+  "grid: the key is in hedge mode — switch positions to one-way mode on the exchange"
+ ],
+ [
+  "робот: выберите файл из папки роботов",
+  "robot: pick a file from the robots folder"
+ ],
+ [
+  "робот: задайте лимиты — макс. позицию и дневной убыток",
+  "robot: set the limits — max position and daily loss"
+ ],
+ [
+  "робот: таймфрейм — один из",
+  "robot: timeframe — one of"
+ ],
+ [
+  "робот: проверка на истории — в тестере графика",
+  "robot: history check — in the chart tester"
+ ],
+ [
+  "робот не ответил за",
+  "robot did not answer within"
+ ],
+ [
+  "процесс робота завершился",
+  "robot process exited"
+ ],
+ [
+  "дневной убыток",
+  "daily loss"
+ ],
+ [
+  "ордеров за сутки больше",
+  "orders per day above"
+ ],
+ [
+  "≥ лимита",
+  "≥ limit"
+ ],
+ [
+  "робот: параметр",
+  "robot: parameter"
+ ],
+ [
+  "робот: ",
+  "robot: "
+ ],
+ [
+  "не подключена",
+  "not connected"
+ ],
+ [
+  "нет ключа подписи в программе: обновление библиотек выключено",
+  "no signing key in the app: library updates are off"
+ ],
+ [
+  "подпись манифеста не сошлась: ничего не ставится",
+  "manifest signature mismatch: nothing is installed"
+ ],
+ [
+  "бот выставляет ордера",
+  "a bot is placing orders"
+ ],
+ [
+  "роботы 4h у закрытия бара",
+  "4h robots are at bar close"
+ ],
+ [
+  "роботы 4h и тестер: нужен пакет",
+  "4h robots and tester need the package"
+ ],
+ [
+  "укажите объём в монете или в USDT, не оба",
+  "set the size in coins or in USDT, not both"
+ ],
+ [
+  "TP/SL и reduce-only — только на фьючерсах",
+  "TP/SL and reduce-only are for futures only"
+ ],
+ [
+  "плечо — только на фьючерсах",
+  "leverage is for futures only"
+ ],
+ [
+  "плечо от 1 до 200, режим cross или isolated",
+  "leverage from 1 to 200, mode cross or isolated"
+ ],
+ [
+  "биржа ограничила до",
+  "capped by the exchange at"
+ ],
+ [
+  "снято ордеров",
+  "orders canceled"
+ ],
+ [
+  "не снято",
+  "not canceled"
+ ],
+ [
+  "выберите символ",
+  "choose a symbol"
+ ],
+ [
+  "неизвестный запрос",
+  "unknown request"
+ ],
+ [
+  "плечо ",
+  "leverage "
+ ],
+ [
+  "нет цены для пересчёта суммы — укажите объём в монете",
+  "no price to convert the amount — set the size in coins"
+ ],
+ [
+  "объём меньше минимума биржи",
+  "size is below the exchange minimum"
+ ],
+ [
+  ": от ",
+  ": from "
+ ],
+ [
+  ", от ",
+  ", from "
+ ],
+ [
+  "срок ордера: GTC, IOC или FOK",
+  "time in force: GTC, IOC or FOK"
+ ],
+ [
+  "триггер TP/SL: last или mark",
+  "TP/SL trigger: last or mark"
+ ],
+ [
+  "объём TP/SL больше позиции",
+  "TP/SL size exceeds the position"
+ ],
+ [
+  "режим позиции — только на фьючерсах",
+  "position mode — futures only"
+ ],
+ [
+  "режим позиции: hedge или one-way",
+  "position mode: hedge or one-way"
+ ],
+ [
+  "режим позиции: ",
+  "position mode: "
+ ],
+ [
+  "фандинг — только на фьючерсах",
+  "funding — futures only"
+ ],
+ [
+  "стоп-вход на стороне ArbDesk (работает, пока открыт ArbDesk)",
+  "stop entry on the ArbDesk side (works while ArbDesk is open)"
+ ],
+ [
+  "трейлинг на стороне ArbDesk (работает, пока открыт ArbDesk; на бирже стоит защитный SL)",
+  "trailing on the ArbDesk side (works while ArbDesk is open; a protective SL is on the exchange)"
+ ],
+ [
+  "OCO — только на споте, где биржа ставит его сама",
+  "OCO — spot only, where the exchange places it itself"
+ ],
+ [
+  "OCO: биржа не умеет (или это не проверено на бирже) — поставьте TP и стоп отдельно",
+  "OCO: the exchange can't (or it isn't verified) — place TP and stop separately"
+ ],
+ [
+  "трейлинг — только на позицию перпа",
+  "trailing — for a perp position only"
+ ],
+ [
+  "трейлинг ставится на открытую позицию — позиции нет",
+  "trailing needs an open position — there is none"
+ ],
+ [
+  "объём трейлинга больше позиции",
+  "trailing size is larger than the position"
+ ],
+ [
+  "нужны сторона, триггер и объём (в монете или в USDT)",
+  "side, trigger and size (coin or USDT) are required"
+ ],
+ [
+  "нужны сторона, цена TP, цена стопа и объём",
+  "side, TP price, stop price and size are required"
+ ],
+ [
+  "нет цены — стоп-вход на стороне ArbDesk не поставить",
+  "no price — can't place a client-side stop entry"
+ ],
+ [
+  "триггер равен текущей цене — поставьте обычный ордер",
+  "trigger equals the current price — place a regular order"
+ ],
+ [
+  "это условный ордер другого ключа",
+  "this conditional order belongs to another key"
+ ],
+ [
+  "условный ордер ArbDesk снят",
+  "ArbDesk conditional order cancelled"
+ ],
+ [
+  "условный ордер снят",
+  "conditional order cancelled"
+ ],
+ [
+  "больше не стоит на бирже",
+  "no longer on the exchange"
+ ],
+ [
+  "сработал, ордер не отправлен — ",
+  "triggered, order not sent — "
+ ],
+ [
+  "сработал, ордер отклонён — ",
+  "triggered, order rejected — "
+ ],
+ [
+  "стоп-вход на бирже: ",
+  "stop entry on the exchange: "
+ ],
+ [
+  "трейлинг на бирже: ",
+  "trailing on the exchange: "
+ ],
+ [
+  "OCO на бирже: ",
+  "OCO on the exchange: "
+ ],
+ [
+  ", откат ",
+  ", callback "
+ ],
+ [
+  " → лимит ",
+  " → limit "
+ ],
+ [
+  " → рынок",
+  " → market"
+ ],
+ [
+  "снят биржей",
+  "cancelled by the exchange"
+ ],
+ [
+  "сработал → ордер ",
+  "triggered → order "
+ ],
+ [
+  " сработал",
+  " triggered"
+ ],
+ [
+  "стоп-вход",
+  "stop entry"
+ ],
+ [
+  "трейлинг",
+  "trailing"
+ ],
+ [
+  ": исполнен",
+  ": filled"
+ ],
+ [
+  "OCO снят",
+  "OCO cancelled"
+ ],
+ [
+  " при ",
+  " at "
+ ],
+ [
+  " · стоп ",
+  " · stop "
+ ],
+ [
+  ": снят",
+  ": cancelled"
+ ],
+ [
+  "триггер ",
+  "trigger "
+ ],
+ [
+  ": биржа даёт ",
+  ": the exchange offers "
+ ],
+ [
+  "нужен откат, %",
+  "callback % required"
+ ],
+ [
+  ": покупка ",
+  ": buy "
+ ],
+ [
+  ": продажа ",
+  ": sell "
+ ],
+ [
+  " @ по рынку",
+  " @ market"
+ ],
+ [
+  "дневной стоп по оценке: результат дня не лучше ",
+  "daily stop by estimate: day result no better than "
+ ],
+ [
+  "комиссии биржа не отдаёт: оценка −",
+  "the exchange does not report fees: estimate −"
+ ],
+ [
+  " USDT (тейкер × оборот ",
+  " USDT (taker × turnover "
+ ],
+ [
+  "фандинг закрытых позиций: оценка до −",
+  "funding of closed positions: estimate up to −"
+ ],
+ [
+  " USDT (ставки × оборот и номинал)",
+  " USDT (rates × turnover and notional)"
+ ],
+ [
+  "фандинг закрытых позиций: нет данных",
+  "funding of closed positions: no data"
+ ],
+ [
+  "фандинг позиций: оценка до −",
+  "funding of positions: estimate up to −"
+ ],
+ [
+  "фандинг позиций: нет данных",
+  "funding of positions: no data"
+ ],
+ [
+  "комиссии: нет данных",
+  "fees: no data"
+ ],
+ [
+  "результат дня неизвестен (",
+  "day result unknown ("
+ ],
+ [
+  ") — открытие закрыто, пока он не прочитается; закрытие доступно",
+  ") — opening closed until it is read; closing is available"
+ ],
+ [
+  "робот на Python: включите режим разработчика в настройках",
+  "Python robot: turn on developer mode in settings"
+ ],
+ [
+  "робот объявлен только demo (# arbdesk: demo-only) — на live-ключе не запускается",
+  "the robot is declared demo-only (# arbdesk: demo-only) — it does not start on a live key"
+ ],
+ [
+  "live-ключ: задайте предел номинала ключа в лимитах риска — это и общий потолок позиций ботов",
+  "live key: set the key notional limit in risk limits — it is also the common cap on bot positions"
+ ],
+ [
+  "live-ключ: нет подтверждения этого запуска в ядре (настройки изменены вне окна) — запустите бота заново",
+  "live key: the core has no confirmation of this launch (settings changed outside the window) — start the bot again"
+ ],
+ [
+  "бот: запись не совпадает с настройками",
+  "bot: the saved record does not match its settings"
+ ],
+ [
+  "общий потолок ботов ключа: ",
+  "common bot cap of the key: "
+ ],
+ [
+  " — предел номинала ключа",
+  " — the key notional limit"
+ ],
+ [
+  "робот на Python работает только на demo-ключе",
+  "a Python robot runs only on a demo key"
+ ],
+ [
+  "свои индикаторы на Python: включите режим разработчика в настройках",
+  "custom Python indicators: turn on developer mode in settings"
+ ],
+ [
+  "нет chat id — привяжите Telegram в настройках",
+  "no chat id — link Telegram in settings"
+ ],
+ [
+  " не опрашивается — оборот монеты проверить нельзя",
+  " is not polled — coin volume can't be checked"
+ ],
+ [
+  " ещё загружается — повторите через минуту",
+  " is still loading — try again in a minute"
+ ],
+ [
+  " млн USDT — меньше порога ",
+  "M USDT — below the threshold of "
+ ],
+ [
+  " нет в каталоге биржи ",
+  " is not in the catalog of exchange "
+ ],
+ [
+  " — ордер не отправлен",
+  " — order not sent"
+ ],
+ [
+  "бот: каталог биржи ",
+  "bot: the catalog of exchange "
+ ],
+ [
+  "бот: монеты ",
+  "bot: coin "
+ ],
+ [
+  "бот: оборот ",
+  "bot: 24h volume of "
+ ],
+ [
+  "robot: цена ",
+  "robot: price "
+ ],
+ [
+  "бот: рынок ",
+  "bot: market "
+ ],
+ [
+  " % от mid ",
+  " % from mid "
+ ],
+ [
+  " за 24 ч ",
+  " is "
+ ],
+ [
+  " млн USDT",
+  "M USDT"
+ ],
+ [
+  " дальше ",
+  " is further than "
+ ],
+ [
+  " биржи ",
+  " of exchange "
+ ],
+ [
+  "бумажный счёт ",
+  "paper account "
+ ],
+ [
+  " уже есть",
+  " already exists"
+ ],
+ [
+  "правила: LIVE — только после прогона этой версии модели, не хватает: ",
+  "rules: LIVE only after a run of this model version, missing: "
+ ],
+ [
+  "нет бэктеста",
+  "no backtest"
+ ],
+ [
+  "demo/бумага ",
+  "demo/paper "
+ ],
+ [
+  " из 24 ч",
+  " of 24 h"
+ ],
+ [
+  "нет сигнала на demo/бумаге",
+  "no signal on demo/paper"
+ ],
+ [
+  "правила: нет модели стратегии",
+  "rules: no strategy model"
+ ],
+ [
+  "правила: запускается стратегия, не индикатор",
+  "rules: only a strategy runs, not an indicator"
+ ],
+ [
+  "правила: стратегия для рынка ",
+  "rules: the strategy is for market "
+ ],
+ [
+  "правила: монеты ",
+  "rules: coin "
+ ],
+ [
+  " нет в стратегии",
+  " is not in the strategy"
+ ],
+ [
+  "правила: старший ТФ и другие монеты пока только в бэктесте",
+  "rules: higher timeframes and other coins are backtest-only for now"
+ ],
+ [
+  " — целое число от 1",
+  " is a whole number from 1"
+ ],
+ [
+  " — положительное число",
+  " is a positive number"
+ ],
+ [
+  "правила: нет бумажного счёта ",
+  "rules: no paper account "
+ ],
+ [
+  "правила: проверка на истории — в лаборатории",
+  "rules: history check — in the lab"
+ ],
+ [
+  "правила: на монете есть позиция, открытая не ботом, — закройте её или выберите другую монету",
+  "rules: the coin has a position not opened by the bot — close it or pick another coin"
+ ],
+ [
+  "правила: цена ",
+  "rules: price "
+ ],
+ [
+  "бумага: пока только бот правил",
+  "paper: only the rules bot for now"
+ ],
+ [
+  "бумага: не исполнен — нет позиции, баланса или встречного объёма",
+  "paper: not filled — no position, balance or opposite volume"
+ ],
+ [
+  "бот: тип dca, grid, script или rules",
+  "bot: type dca, grid, script or rules"
+ ],
+ [
+  "стоп только в программе",
+  "stop only in the app"
+ ],
+ [
+  "правила: ",
+  "rules: "
+ ],
+ [
+  "OKX: биржа требует действия в интерфейсе — откройте торговлю спотом (или TradFi-фьючерсами) на сайте или в приложении OKX и подтвердите запрос биржи, затем повторите (код 54092)",
+  "OKX requires an action in its interface — open Spot (or TradFi Perpetuals) trading on the OKX website or app, confirm the exchange's prompt, then retry (code 54092)"
+ ],
+ [
+  "TradingView: нужен https на порту 443 (на http секрет идёт открытым текстом)",
+  "TradingView: https on port 443 is required (over http the secret travels in plain text)"
+ ],
+ [
+  "окно, с: ",
+  "window, s: "
+ ],
+ [
+  "нет ответа, с: ",
+  "no response, s: "
+ ],
+ [
+  "Расширение ",
+  "Widening "
+ ],
+ [
+  "Спред ",
+  "Spread "
+ ],
+ [
+  "спред ",
+  "spread "
+ ],
+ [
+  "купить ",
+  "buy "
+ ],
+ [
+  "продать ",
+  "sell "
+ ],
+ [
+  "нетто ",
+  "net "
+ ],
+ [
+  "объём ",
+  "volume "
+ ],
+ [
+  "нет связи с биржей",
+  "no connection to the exchange"
+ ],
+ [
+  "связка ",
+  "pair "
+ ]
+]
